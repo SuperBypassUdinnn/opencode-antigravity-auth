@@ -6,7 +6,9 @@
  * wrapper that makes separate API calls with only the grounding tools enabled.
  */
 
+import { randomUUID } from "node:crypto";
 import {
+  ANTIGRAVITY_DEFAULT_PROJECT_ID,
   ANTIGRAVITY_ENDPOINT,
   getAntigravityHeaders,
   SEARCH_MODEL,
@@ -98,16 +100,12 @@ export interface SearchResult {
 // Helper Functions
 // ============================================================================
 
-let sessionCounter = 0;
-const sessionPrefix = `search-${Date.now().toString(36)}`;
-
 function generateRequestId(): string {
-  return `search-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  return `agent-${randomUUID()}`;
 }
 
 function getSessionId(): string {
-  sessionCounter++;
-  return `${sessionPrefix}-${sessionCounter}`;
+  return randomUUID();
 }
 
 function formatSearchResult(result: SearchResult): string {
@@ -259,11 +257,18 @@ export async function executeSearch(
     },
   };
 
+  const trimmedProjectId = projectId?.trim();
+  const effectiveProjectId =
+    trimmedProjectId && trimmedProjectId !== "unknown"
+      ? trimmedProjectId
+      : ANTIGRAVITY_DEFAULT_PROJECT_ID;
+
   // Wrap in Antigravity format
   const wrappedBody = {
-    project: projectId,
+    project: effectiveProjectId,
     model: SEARCH_MODEL,
     userAgent: "antigravity",
+    requestType: "agent",
     requestId: generateRequestId(),
     request: {
       ...requestPayload,

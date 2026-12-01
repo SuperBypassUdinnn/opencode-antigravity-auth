@@ -318,7 +318,6 @@ async function fetchUserQuotaSummary(
         Authorization: `Bearer ${accessToken}`,
         "Content-Type": "application/json",
         "User-Agent": quotaUserAgent,
-        "X-Opencode-Client": "cli",
       },
       body: JSON.stringify(body),
     });
@@ -422,6 +421,7 @@ export async function checkAccountsQuota(
   providerId = ANTIGRAVITY_PROVIDER_ID,
   options: {
     includeDisabled?: boolean;
+    includeGeminiCliQuota?: boolean;
     onAccountUpdated?: (original: AccountMetadataV3, updated: AccountMetadataV3) => Promise<unknown>;
     signal?: AbortSignal;
     concurrency?: number;
@@ -483,13 +483,15 @@ export async function checkAccountsQuota(
         if (options.signal?.aborted) throw options.signal.reason;
 
         let quotaResult: QuotaSummary;
-        let geminiCliQuotaResult: GeminiCliQuotaSummary;
+        let geminiCliQuotaResult: GeminiCliQuotaSummary | undefined;
         
-        // Fetch Antigravity models, Gemini CLI quotas, and user quota summary in parallel
+        // Fetch Antigravity models, optional Gemini CLI quotas, and user quota summary in parallel
         const [antigravityResponse, geminiCliResponse, userQuotaSummary] = await Promise.all([
           fetchAvailableModels(auth.access ?? "", projectContext.effectiveProjectId)
             .catch((error): FetchAvailableModelsResponse => ({ models: undefined })),
-          fetchGeminiCliQuota(auth.access ?? "", projectContext.effectiveProjectId),
+          options.includeGeminiCliQuota === true
+            ? fetchGeminiCliQuota(auth.access ?? "", projectContext.effectiveProjectId)
+            : Promise.resolve<RetrieveUserQuotaResponse | undefined>(undefined),
           fetchUserQuotaSummary(auth.access ?? "", projectContext.effectiveProjectId),
         ]);
 
@@ -536,12 +538,14 @@ export async function checkAccountsQuota(
           }
         }
 
-        // Process Gemini CLI quota
-        geminiCliQuotaResult = aggregateGeminiCliQuota(geminiCliResponse);
-        if (geminiCliResponse.buckets === undefined || geminiCliResponse.buckets.length === 0) {
-          geminiCliQuotaResult.error = geminiCliQuotaResult.models.length === 0 
-            ? "No Gemini CLI quota available" 
-            : undefined;
+        // Process Gemini CLI quota (only when requested)
+        if (geminiCliResponse !== undefined) {
+          geminiCliQuotaResult = aggregateGeminiCliQuota(geminiCliResponse);
+          if (geminiCliResponse.buckets === undefined || geminiCliResponse.buckets.length === 0) {
+            geminiCliQuotaResult.error = geminiCliQuotaResult.models.length === 0
+              ? "No Gemini CLI quota available"
+              : undefined;
+          }
         }
 
         results[currentIndex] = {

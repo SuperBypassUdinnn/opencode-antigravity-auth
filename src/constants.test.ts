@@ -5,6 +5,8 @@ import {
   ANTIGRAVITY_HUB_CHANGELISTS,
   ANTIGRAVITY_MINIMUM_VERSION,
   ANTIGRAVITY_VERSION_FALLBACK,
+  CLAUDE_DESCRIPTION_PROMPT,
+  CLAUDE_TOOL_SYSTEM_INSTRUCTION,
   GEMINI_CLI_ENDPOINT,
   GEMINI_CLI_HEADERS,
   getAntigravityHeaders,
@@ -130,6 +132,23 @@ describe("Antigravity Hub User-Agent", () => {
 
   it("getAntigravityHeaders sends no Client-Metadata or X-Goog-Api-Client", () => {
     expect(getAntigravityHeaders()).toEqual({ "User-Agent": getAntigravityUserAgent() })
+  })
+
+  it("uses 2.36.0 fallback version with its verified changelist", () => {
+    expect(ANTIGRAVITY_VERSION_FALLBACK).toBe("2.36.0")
+    expect(ANTIGRAVITY_HUB_CHANGELISTS["2.36.0"]).toBe("5596661662220288")
+    expect(getAntigravityUserAgent("2.36.0")).toBe(
+      "antigravity/hub/2.36.0 (aidev_client; os_type=darwin; arch=arm64; cl=5596661662220288)",
+    )
+  })
+})
+
+describe("Claude tool hardening constants", () => {
+  it("avoids proxy boilerplate phrases in Claude tool hardening constants", () => {
+    expect(CLAUDE_TOOL_SYSTEM_INSTRUCTION).not.toMatch(/custom environment/i)
+    expect(CLAUDE_TOOL_SYSTEM_INSTRUCTION).toContain("CRITICAL TOOL USAGE INSTRUCTIONS:")
+    expect(CLAUDE_DESCRIPTION_PROMPT).toBe("\n\nParameter schema: {params}.")
+    expect(CLAUDE_DESCRIPTION_PROMPT).not.toContain("⚠️")
   })
 })
 

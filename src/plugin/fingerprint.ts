@@ -131,6 +131,7 @@ export function updateFingerprintVersion(fingerprint: Fingerprint): boolean {
  * Build HTTP headers from a fingerprint object.
  * The User-Agent is resolved at call time from the current Hub version, so a stale
  * stored fingerprint userAgent is never sent.
+ * @deprecated Outbound requests resolve the Hub User-Agent via getAntigravityUserAgent() directly. Kept for backward compatibility.
  */
 export function buildFingerprintHeaders(fingerprint: Fingerprint | null): Partial<FingerprintHeaders> {
   if (!fingerprint) {
@@ -151,6 +152,7 @@ let sessionFingerprint: Fingerprint | null = null;
 /**
  * Get or create the session fingerprint.
  * Returns the same fingerprint for all calls within a session.
+ * @deprecated Per-session fingerprint rotation is unused; outbound requests send the shared Hub identity. Kept for backward compatibility.
  */
 export function getSessionFingerprint(): Fingerprint {
   if (!sessionFingerprint) {
@@ -162,6 +164,7 @@ export function getSessionFingerprint(): Fingerprint {
 /**
  * Regenerate the session fingerprint.
  * Call this to get a fresh identity (e.g., after rate limiting).
+ * @deprecated Per-session fingerprint rotation is unused; outbound requests send the shared Hub identity. Kept for backward compatibility.
  */
 export function regenerateSessionFingerprint(): Fingerprint {
   sessionFingerprint = generateFingerprint();

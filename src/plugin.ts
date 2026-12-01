@@ -134,6 +134,7 @@ async function triggerAsyncQuotaRefreshForAccount(
   client: PluginClient,
   providerId: string,
   intervalMinutes: number,
+  includeGeminiCliQuota = false,
 ): Promise<void> {
   if (intervalMinutes <= 0) return;
   
@@ -161,7 +162,10 @@ async function triggerAsyncQuotaRefreshForAccount(
       return;
     }
     
-    const results = await checkAccountsQuota([singleAccount], client, providerId, { onAccountUpdated: saveAccountCredentials });
+    const results = await checkAccountsQuota([singleAccount], client, providerId, {
+      includeGeminiCliQuota,
+      onAccountUpdated: saveAccountCredentials,
+    });
     const updatedAccount = results[0]?.updatedAccount;
     if (updatedAccount) {
       const saved = await updateAccounts(storage => {
@@ -1653,7 +1657,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
 
       // Get access token and project ID
       const parts = parseRefreshParts(auth.refresh);
-      const projectId = parts.managedProjectId || parts.projectId || "unknown";
+      const projectId = parts.managedProjectId || parts.projectId || ANTIGRAVITY_DEFAULT_PROJECT_ID;
 
       // Ensure we have a valid access token
       let accessToken = auth.access;
@@ -2349,9 +2353,6 @@ export const createAntigravityPlugin = (providerId: string) => async (
             // - Claude models -> always use Antigravity
             let headerStyle = preferredHeaderStyle;
             pushDebug(`headerStyle=${headerStyle} explicit=${explicitQuota}`);
-            if (account.fingerprint) {
-              pushDebug(`fingerprint: quotaUser=${account.fingerprint.quotaUser} deviceId=${account.fingerprint.deviceId.slice(0, 8)}...`);
-            }
             
             // Check if this header style is rate-limited for this account
             if (accountManager.isRateLimitedForHeaderStyle(account, family, headerStyle, model)) {
@@ -2486,7 +2487,6 @@ export const createAntigravityPlugin = (providerId: string) => async (
                   {
                     claudeToolHardening: config.claude_tool_hardening,
                     claudePromptAutoCaching: config.claude_prompt_auto_caching,
-                    fingerprint: account.fingerprint,
                   },
                 );
 
@@ -2631,12 +2631,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
                        i -= 1;
                        continue; 
                       } else {
-                        pushDebug(`Max capacity retries (3) exhausted for endpoint ${currentEndpoint}, regenerating fingerprint...`);
-                        // Regenerate fingerprint to get fresh device identity before trying next endpoint
-                        const newFingerprint = accountManager.regenerateAccountFingerprint(account.index);
-                        if (newFingerprint) {
-                          pushDebug(`Fingerprint regenerated for account ${account.index}`);
-                        }
+                        pushDebug(`Max capacity retries (3) exhausted for endpoint ${currentEndpoint}`);
                         continue;
                       }
                   }
@@ -2961,6 +2956,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
                       client,
                       providerId,
                       config.quota_refresh_interval_minutes,
+                      config.quota_fallback === true,
                     );
                     quotaRefreshes.add(quotaRefresh);
                     void quotaRefresh.then(() => quotaRefreshes.delete(quotaRefresh), () => quotaRefreshes.delete(quotaRefresh));
@@ -3405,7 +3401,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
 
                 if (menuResult.mode === "check") {
                   console.log("\n📊 Checking quotas for all accounts...\n");
-                  const results = await checkAccountsQuota(existingStorage.accounts, client, providerId);
+                  const results = await checkAccountsQuota(existingStorage.accounts, client, providerId, { includeGeminiCliQuota: true });
                   let storageUpdated = false;
                   
                   for (const res of results) {

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   ANTIGRAVITY_CLIENT_ID,
+  ANTIGRAVITY_NODE_API_CLIENT,
   ANTIGRAVITY_SCOPES,
   getAntigravityUserAgent,
 } from "../constants.ts"
@@ -80,5 +81,31 @@ describe("exchangeAntigravity project lookup", () => {
 
     expect(result).toMatchObject({ type: "success", refresh: "refresh-2|my-project", projectId: "my-project" })
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("loadCodeAssist"))).toBe(false)
+  })
+
+  it("sends ANTIGRAVITY_NODE_API_CLIENT User-Agent on token exchange and userinfo", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input)
+      if (url === "https://oauth2.googleapis.com/token") {
+        return jsonResponse({ access_token: "token-access", expires_in: 3600, refresh_token: "token-refresh" })
+      }
+      if (url.startsWith("https://www.googleapis.com/oauth2/v1/userinfo")) {
+        return jsonResponse({ email: "user@example.com" })
+      }
+      if (url.endsWith("/v1internal:loadCodeAssist")) {
+        return jsonResponse({ cloudaicompanionProject: "project-1" })
+      }
+      return jsonResponse({ error: "unexpected" }, 404)
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    await exchangeAntigravity("auth-code", encodeState(""))
+
+    const tokenCall = fetchMock.mock.calls.find(([input]) => String(input) === "https://oauth2.googleapis.com/token")
+    const userInfoCall = fetchMock.mock.calls.find(([input]) => String(input).startsWith("https://www.googleapis.com/oauth2/v1/userinfo"))
+    expect(tokenCall).toBeDefined()
+    expect(userInfoCall).toBeDefined()
+    expect((tokenCall![1]?.headers as Record<string, string>)["User-Agent"]).toBe(ANTIGRAVITY_NODE_API_CLIENT)
+    expect((userInfoCall![1]?.headers as Record<string, string>)["User-Agent"]).toBe(ANTIGRAVITY_NODE_API_CLIENT)
   })
 })

@@ -74,11 +74,12 @@ describe("checkAccountsQuota", () => {
     })
     vi.stubGlobal("fetch", fetchMock)
 
-    const [result] = await checkAccountsQuota([account], {} as PluginClient)
+    const [result] = await checkAccountsQuota([account], {} as PluginClient, undefined, { includeGeminiCliQuota: true })
 
     expect(result?.status).toBe("ok")
     expect(result?.quota?.groups.claude?.remainingFraction).toBe(0.5)
     expect(result?.quota?.groups.gemini?.remainingFraction).toBe(0.25)
+    expect(result?.geminiCliQuota).toEqual({ models: [], error: "No Gemini CLI quota available" })
     expect((result?.quota?.groups as Record<string, unknown>)["gemini-pro"]).toBeUndefined()
     expect((result?.quota?.groups as Record<string, unknown>)["gemini-flash"]).toBeUndefined()
     expect((result?.quota?.groups as Record<string, unknown>)["gemini-argon"]).toBeUndefined()
@@ -157,11 +158,53 @@ describe("checkAccountsQuota", () => {
         { modelId: "unrelated-model", remainingFraction: 1 },
       ] })
     }))
-    const [result] = await checkAccountsQuota([account], {} as PluginClient)
+    const [result] = await checkAccountsQuota([account], {} as PluginClient, undefined, { includeGeminiCliQuota: true })
     expect(result?.geminiCliQuota?.models.map(model => model.modelId)).toEqual([
       "gemini-3.5-flash-lite", "gemini-3.8-flash-high", "gemini-4-pro",
     ])
     expect(result?.geminiCliQuota?.models[1]).toMatchObject({ remainingFraction: 0.42, resetTime: "2026-10-22T00:00:00Z" })
+  })
+
+  it("never sends X-Opencode-Client header on retrieveUserQuotaSummary", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith("/v1internal:fetchAvailableModels")) return jsonResponse({ models: {} })
+      if (url.endsWith("/v1internal:retrieveUserQuotaSummary")) return jsonResponse({ groups: [] })
+      return jsonResponse({ buckets: [] })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    await checkAccountsQuota([account], {} as PluginClient)
+
+    const summaryCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith("/v1internal:retrieveUserQuotaSummary"))
+    expect(summaryCall).toBeDefined()
+    expect(new Headers(summaryCall?.[1]?.headers).get("X-Opencode-Client")).toBeNull()
+  })
+
+  it("skips cloudcode-pa retrieveUserQuota by default when includeGeminiCliQuota is omitted or false", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith("/v1internal:fetchAvailableModels")) {
+        return jsonResponse({
+          models: { "gemini-4-hydrogen-high": { quotaInfo: { remainingFraction: 0.8 } } },
+        })
+      }
+      if (url.endsWith("/v1internal:retrieveUserQuotaSummary")) {
+        return jsonResponse({ groups: [] })
+      }
+      return jsonResponse({ buckets: [] })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const [omittedResult] = await checkAccountsQuota([account], {} as PluginClient)
+    const [falseResult] = await checkAccountsQuota([account], {} as PluginClient, undefined, { includeGeminiCliQuota: false })
+
+    expect(omittedResult?.status).toBe("ok")
+    expect(omittedResult?.quota?.groups.gemini?.remainingFraction).toBe(0.8)
+    expect(omittedResult?.geminiCliQuota).toBeUndefined()
+    expect(falseResult?.status).toBe("ok")
+    expect(falseResult?.geminiCliQuota).toBeUndefined()
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/v1internal:retrieveUserQuota"))).toHaveLength(0)
   })
 
   it("stops the sweep once its budget is spent", async () => {

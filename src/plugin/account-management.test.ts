@@ -180,6 +180,25 @@ describe("account management", () => {
     expect(lines[0]).toContain("Antigravity claude:")
     expect(lines[1]).toContain("Antigravity gemini:")
   })
+
+  it("requests Gemini CLI quota when running manual quotas RPC", async () => {
+    const { handlers } = await host()
+    const [account] = await handlers.list({}, callContext)
+    vi.mocked(checkAccountsQuota).mockResolvedValueOnce([{
+      index: 0,
+      status: "ok",
+      quota: { modelCount: 0, groups: {} },
+    }])
+
+    await handlers.quotas({ id: account!.id }, callContext)
+
+    expect(checkAccountsQuota).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.anything(),
+      "google",
+      expect.objectContaining({ includeGeminiCliQuota: true }),
+    )
+  })
 })
 
 describe("account management clearLimits", () => {

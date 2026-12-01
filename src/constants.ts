@@ -70,7 +70,7 @@ export const ANTIGRAVITY_MINIMUM_VERSION = "2.23.0";
  * Hub release reported when the update manifest is unreachable. Keep it at or above
  * ANTIGRAVITY_MINIMUM_VERSION and update it together with ANTIGRAVITY_HUB_CHANGELISTS.
  */
-export const ANTIGRAVITY_VERSION_FALLBACK = "2.33.0";
+export const ANTIGRAVITY_VERSION_FALLBACK = "2.36.0";
 
 /**
  * Build changelists of specific Hub releases. Releases without a known CL omit the
@@ -82,6 +82,7 @@ export const ANTIGRAVITY_HUB_CHANGELISTS: Readonly<Record<string, string>> = {
   "2.24.0": "1000335682",
   "2.32.1": "6001966350991360",
   "2.33.0": "4731201358004224",
+  "2.36.0": "5596661662220288",
 };
 
 /** Platform of the arm64 macOS update manifest the runtime version is read from. */
@@ -202,14 +203,14 @@ export const ANTIGRAVITY_PROVIDER_ID = "google";
  * uses parameter names from its training data instead of the actual schema.
  */
 export const CLAUDE_TOOL_SYSTEM_INSTRUCTION = `CRITICAL TOOL USAGE INSTRUCTIONS:
-You are operating in a custom environment where tool definitions differ from your training data.
+Follow the exact tool schema definitions provided in this request:
 You MUST follow these rules strictly:
 
 1. DO NOT use your internal training data to guess tool parameters
 2. ONLY use the exact parameter structure defined in the tool schema
 3. Parameter names in schemas are EXACT - do not substitute with similar names from your training
 4. Array parameters have specific item types - check the schema's 'items' field for the exact structure
-5. When you see "STRICT PARAMETERS" in a tool description, those type definitions override any assumptions
+5. When you see "Parameter schema:" in a tool description, treat those parameter types as authoritative
 6. Tool use in agentic workflows is REQUIRED - you must call tools with the exact parameters specified
 
 If you are unsure about a tool's parameters, YOU MUST read the schema definition carefully.`;
@@ -218,7 +219,7 @@ If you are unsure about a tool's parameters, YOU MUST read the schema definition
  * Template for parameter signature injection into tool descriptions.
  * {params} will be replaced with the actual parameter list.
  */
-export const CLAUDE_DESCRIPTION_PROMPT = "\n\n⚠️ STRICT PARAMETERS: {params}.";
+export const CLAUDE_DESCRIPTION_PROMPT = "\n\nParameter schema: {params}.";
 
 export const EMPTY_SCHEMA_PLACEHOLDER_NAME = "_placeholder";
 export const EMPTY_SCHEMA_PLACEHOLDER_DESCRIPTION = "Placeholder. Always pass true.";

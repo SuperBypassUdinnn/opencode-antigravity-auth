@@ -1287,18 +1287,18 @@ describe("injectParameterSignatures", () => {
     ];
 
     const result = injectParameterSignatures(tools);
-    expect(result[0].functionDeclarations[0].description).toContain("STRICT PARAMETERS:");
+    expect(result[0].functionDeclarations[0].description).toContain("Parameter schema:");
     expect(result[0].functionDeclarations[0].description).toContain("path");
     expect(result[0].functionDeclarations[0].description).toContain("REQUIRED");
   });
 
-  it("skips injection if STRICT PARAMETERS already present", () => {
+  it("skips injection if Parameter schema already present", () => {
     const tools = [
       {
         functionDeclarations: [
           {
             name: "read",
-            description: "Read a file\n\nSTRICT PARAMETERS: path (string, REQUIRED)",
+            description: "Read a file\n\nParameter schema: path (string, REQUIRED).",
             parameters: {
               type: "object",
               properties: {
@@ -1312,8 +1312,30 @@ describe("injectParameterSignatures", () => {
     ];
 
     const result = injectParameterSignatures(tools);
-    const matches = result[0].functionDeclarations[0].description.match(/STRICT PARAMETERS/g);
+    const matches = result[0].functionDeclarations[0].description.match(/Parameter schema:/g);
     expect(matches).toHaveLength(1);
+  });
+
+  it("appends Parameter schema even when description mentions Parameters:, and skips duplicate", () => {
+    const tools = [
+      {
+        functionDeclarations: [
+          {
+            name: "read",
+            description: "Parameters: path to read",
+            parameters: {
+              type: "object",
+              properties: { path: { type: "string" } },
+              required: ["path"],
+            },
+          },
+        ],
+      },
+    ];
+    const once = injectParameterSignatures(tools);
+    expect(once[0].functionDeclarations[0].description).toContain("\n\nParameter schema:");
+    const twice = injectParameterSignatures(once);
+    expect(twice[0].functionDeclarations[0].description).toBe(once[0].functionDeclarations[0].description);
   });
 
   it("skips tools without properties", () => {
@@ -1439,7 +1461,7 @@ describe("placeholder parameter for empty schemas", () => {
     ];
 
     const result = injectParameterSignatures(tools);
-    expect(result[0].functionDeclarations[0].description).toContain("STRICT PARAMETERS:");
+    expect(result[0].functionDeclarations[0].description).toContain("Parameter schema:");
     expect(result[0].functionDeclarations[0].description).toContain("_placeholder (boolean");
   });
 });

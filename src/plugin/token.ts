@@ -1,4 +1,4 @@
-import { ANTIGRAVITY_CLIENT_ID, ANTIGRAVITY_CLIENT_SECRET } from "../constants";
+import { ANTIGRAVITY_CLIENT_ID, ANTIGRAVITY_CLIENT_SECRET, ANTIGRAVITY_NODE_API_CLIENT } from "../constants";
 import { formatRefreshParts, parseRefreshParts, calculateTokenExpiry } from "./auth";
 import { clearCachedAuth, storeCachedAuth } from "./cache";
 import { createLogger } from "./logger";
@@ -151,6 +151,7 @@ async function requestAccessToken(auth: OAuthAuthDetails): Promise<OAuthAuthDeta
       signal: controller.signal,
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
+        "User-Agent": ANTIGRAVITY_NODE_API_CLIENT,
       },
       body: new URLSearchParams({
         grant_type: "refresh_token",

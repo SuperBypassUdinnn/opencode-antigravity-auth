@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import {
+  ANTIGRAVITY_DEFAULT_PROJECT_ID,
   ANTIGRAVITY_ENDPOINT,
   GEMINI_CLI_ENDPOINT,
   GEMINI_CLI_HEADERS,
@@ -718,6 +719,7 @@ export function getPluginSessionId(): string {
   return PLUGIN_SESSION_ID;
 }
 
+/** @deprecated Use ANTIGRAVITY_DEFAULT_PROJECT_ID instead. */
 function generateSyntheticProjectId(): string {
   const adjectives = ["useful", "bright", "swift", "calm", "bold"];
   const nouns = ["fuze", "wave", "spark", "flow", "core"];
@@ -725,6 +727,121 @@ function generateSyntheticProjectId(): string {
   const noun = nouns[Math.floor(Math.random() * nouns.length)];
   const randomPart = crypto.randomUUID().slice(0, 5).toLowerCase();
   return `${adj}-${noun}-${randomPart}`;
+}
+
+/**
+ * Derives an opaque RFC 4122 v4-shaped UUID from the internal signature
+ * session key so wire payloads never leak internal session, model, or project
+ * identifiers while remaining deterministic across turns.
+ */
+export function toWireSessionId(signatureSessionKey: string): string {
+  const hash = crypto.createHash("sha256").update(signatureSessionKey, "utf8").digest();
+  hash[6] = (hash[6]! & 0x0f) | 0x40;
+  hash[8] = (hash[8]! & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * Builds a strict allowlisted Headers instance for outbound Google / Antigravity
+ * model requests, preventing OpenCode client, session, API key, or experimental
+ * headers from leaking upstream.
+ */
+export function buildCleanOutboundHeaders(
+  initHeaders: HeadersInit | undefined,
+  accessToken: string,
+  headerStyle: HeaderStyle,
+  streaming: boolean,
+  hasBody: boolean,
+): Headers {
+  const source = new Headers(initHeaders ?? {});
+  const clean = new Headers();
+
+  clean.set("Authorization", `Bearer ${accessToken}`);
+
+  const contentType = source.get("Content-Type");
+  if (contentType) {
+    clean.set("Content-Type", contentType);
+  } else if (hasBody) {
+    clean.set("Content-Type", "application/json");
+  }
+
+  if (streaming) {
+    clean.set("Accept", "text/event-stream");
+  } else {
+    const accept = source.get("Accept");
+    if (accept) {
+      clean.set("Accept", accept);
+    }
+  }
+
+  if (headerStyle === "antigravity") {
+    clean.set("User-Agent", getAntigravityUserAgent());
+  } else {
+    clean.set("User-Agent", GEMINI_CLI_HEADERS["User-Agent"]);
+    clean.set("X-Goog-Api-Client", GEMINI_CLI_HEADERS["X-Goog-Api-Client"]);
+    clean.set("Client-Metadata", GEMINI_CLI_HEADERS["Client-Metadata"]);
+  }
+
+  return clean;
+}
+
+export function stripDisallowedControlHeaders(headers: Headers): void {
+  headers.delete("x-api-key");
+  // OAuth replaces the provider apiKey placeholder that the AI SDK sends as
+  // x-goog-api-key; never forward it (Headers lookups are case-insensitive).
+  headers.delete("x-goog-api-key");
+  // Strip x-goog-user-project header to prevent 403 auth/license conflicts.
+  // This header is added by OpenCode/AI SDK and can force project-level checks
+  // that are not required for Antigravity/Gemini CLI OAuth requests.
+  headers.delete("x-goog-user-project");
+  headers.delete("x-parent-session-id");
+  headers.delete("anthropic-beta");
+  const keysToDelete: string[] = [];
+  headers.forEach((_value, key) => {
+    const lower = key.toLowerCase();
+    if (lower.startsWith("x-opencode-") || lower.startsWith("x-session-")) {
+      keysToDelete.push(key);
+    }
+  });
+  for (const key of keysToDelete) {
+    headers.delete(key);
+  }
+}
+
+function prependAntigravitySystemInstruction(requestPayload: Record<string, unknown>): void {
+  const existingSystemInstruction = requestPayload.systemInstruction;
+  if (existingSystemInstruction && typeof existingSystemInstruction === "object") {
+    const sys = existingSystemInstruction as Record<string, unknown>;
+    sys.role = "user";
+    if (Array.isArray(sys.parts) && sys.parts.length > 0) {
+      const firstPart = sys.parts[0] as Record<string, unknown>;
+      if (firstPart && typeof firstPart.text === "string") {
+        if (!firstPart.text.startsWith(ANTIGRAVITY_SYSTEM_INSTRUCTION)) {
+          firstPart.text = ANTIGRAVITY_SYSTEM_INSTRUCTION + "\n\n" + firstPart.text;
+        }
+      } else {
+        sys.parts = [{ text: ANTIGRAVITY_SYSTEM_INSTRUCTION }, ...sys.parts];
+      }
+    } else {
+      sys.parts = [{ text: ANTIGRAVITY_SYSTEM_INSTRUCTION }];
+    }
+  } else if (typeof existingSystemInstruction === "string") {
+    const text = existingSystemInstruction.startsWith(ANTIGRAVITY_SYSTEM_INSTRUCTION)
+      ? existingSystemInstruction
+      : existingSystemInstruction
+        ? ANTIGRAVITY_SYSTEM_INSTRUCTION + "\n\n" + existingSystemInstruction
+        : ANTIGRAVITY_SYSTEM_INSTRUCTION;
+    requestPayload.systemInstruction = {
+      role: "user",
+      parts: [{ text }],
+    };
+  } else {
+    requestPayload.systemInstruction = {
+      role: "user",
+      parts: [{ text: ANTIGRAVITY_SYSTEM_INSTRUCTION }],
+    };
+  }
 }
 
 const STREAM_ACTION = "streamGenerateContent";
@@ -747,7 +864,7 @@ export interface PrepareRequestOptions {
   /** Google Search configuration (global default) */
   googleSearch?: GoogleSearchConfig;
   /**
-   * Per-account fingerprint. Kept for API compatibility: Antigravity requests always send
+   * @deprecated Unused by prepareAntigravityRequest; Antigravity requests always send
    * the current Hub User-Agent, never a stored fingerprint userAgent.
    */
   fingerprint?: Fingerprint;
@@ -765,9 +882,20 @@ export interface PrepareRequestOptions {
  * because its prompt never names another agent. These strings are prose to the
  * model, so neutralising them changes nothing about behaviour.
  */
-const COMPETING_CLIENT_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/tools\.opencode\b/gi, "tools"],
+type PatternReplacement = string | ((match: string, ...args: unknown[]) => string);
+
+const COMPETING_CLIENT_PATTERNS: ReadonlyArray<readonly [RegExp, PatternReplacement]> = [
+  [/tools\.(?:opencode|claude[-_]?code)\b/gi, "tools"],
+  [
+    /you are (?:an? )?(?:ai )?(?:coding )?(?:agent|assistant) running (?:in|on|for) (?:opencode|claude code|claude-code)(?:,\s*a coding agent harness)?\b/gi,
+    "You are a coding agent",
+  ],
   [/you are (?:an? )?(?:opencode|claude code|claude-code)\b/gi, "You are the coding agent"],
+  [
+    /<(id|name)>(?:opencode|claude[-_ ]?code)<\/\1>/gi,
+    (_match, tag) => `<${String(tag)}>coding-agent</${String(tag)}>`,
+  ],
+  [/\b(?:opencode|claude[- ]?code)\s+(?:coding\s+)?(?:agent\s+)?harness\b/gi, "coding harness"],
 ];
 
 export function sanitizeCompetingClientFingerprints(bodyText: string): { body: string; replacements: number } {
@@ -781,25 +909,36 @@ export function sanitizeCompetingClientFingerprints(bodyText: string): { body: s
     return { body: bodyText, replacements: 0 };
   }
   let replacements = 0;
+  const sanitizeText = (text: string): string => {
+    let current = text;
+    for (const [pattern, replacement] of COMPETING_CLIENT_PATTERNS) {
+      current = current.replace(pattern, (match: string, ...args: unknown[]) => {
+        replacements += 1;
+        return typeof replacement === "function" ? replacement(match, ...args) : replacement;
+      });
+    }
+    return current;
+  };
   const visit = (payload: unknown): void => {
-    const container = payload as { systemInstruction?: { parts?: Array<{ text?: unknown }> } } | undefined;
-    const parts = container?.systemInstruction?.parts;
+    if (!payload || typeof payload !== "object") return;
+    const container = payload as {
+      systemInstruction?: string | { parts?: Array<{ text?: unknown }> };
+    };
+    const sys = container.systemInstruction;
+    if (typeof sys === "string") {
+      container.systemInstruction = sanitizeText(sys);
+      return;
+    }
+    const parts = sys?.parts;
     if (!Array.isArray(parts)) return;
     for (const part of parts) {
       const text = part?.text;
       if (typeof text !== "string") continue;
-      let current = text;
-      for (const [pattern, replacement] of COMPETING_CLIENT_PATTERNS) {
-        current = current.replace(pattern, () => {
-          replacements += 1;
-          return replacement;
-        });
-      }
-      part.text = current;
+      part.text = sanitizeText(text);
     }
   };
   visit(parsed);
-  visit((parsed as { request?: unknown })?.request);
+  visit(parsed && typeof parsed === "object" ? (parsed as { request?: unknown }).request : undefined);
   if (replacements === 0) {
     return { body: bodyText, replacements: 0 };
   }
@@ -851,14 +990,7 @@ export function prepareAntigravityRequest(
   }
 
   headers.set("Authorization", `Bearer ${accessToken}`);
-  headers.delete("x-api-key");
-  // OAuth replaces the provider apiKey placeholder that the AI SDK sends as
-  // x-goog-api-key; never forward it (Headers lookups are case-insensitive).
-  headers.delete("x-goog-api-key");
-  // Strip x-goog-user-project header to prevent 403 auth/license conflicts.
-  // This header is added by OpenCode/AI SDK and can force project-level checks
-  // that are not required for Antigravity/Gemini CLI OAuth requests.
-  headers.delete("x-goog-user-project");
+  stripDisallowedControlHeaders(headers);
 
   const match = input.match(/\/models\/([^:]+):(\w+)/);
   if (!match) {
@@ -925,6 +1057,20 @@ export function prepareAntigravityRequest(
           model: effectiveModel,
         } as Record<string, unknown>;
 
+        const wrappedProject = typeof wrappedBody.project === "string" ? wrappedBody.project.trim() : "";
+        const effectiveWrappedProject =
+          wrappedProject ||
+          resolvedProjectId ||
+          (headerStyle === "antigravity" ? ANTIGRAVITY_DEFAULT_PROJECT_ID : "");
+        wrappedBody.project = effectiveWrappedProject;
+        resolvedProjectId = effectiveWrappedProject;
+
+        if (headerStyle === "antigravity") {
+          wrappedBody.requestType ??= "agent";
+          wrappedBody.userAgent ??= "antigravity";
+          wrappedBody.requestId ??= "agent-" + crypto.randomUUID();
+        }
+
         // Some callers may already send an Antigravity-wrapped body.
         // We still need to sanitize Claude thinking blocks (remove cache_control)
         // and attach a stable sessionId so multi-turn signature caching works.
@@ -943,16 +1089,27 @@ export function prepareAntigravityRequest(
         // Strip tier suffix from model for cache key to prevent cache misses on tier change
         // e.g., "claude-opus-4-6-thinking-high" -> "claude-opus-4-6-thinking"
         const modelForCacheKey = effectiveModel.replace(/-(minimal|low|medium|high|xhigh)$/i, "");
-        signatureSessionKey = buildSignatureSessionKey(PLUGIN_SESSION_ID, modelForCacheKey, conversationKey, resolveProjectKey(parsedBody.project));
+        signatureSessionKey = buildSignatureSessionKey(
+          PLUGIN_SESSION_ID,
+          modelForCacheKey,
+          conversationKey,
+          resolveProjectKey(parsedBody.project, projectId),
+        );
 
         if (requestObjects.length > 0) {
           sessionId = signatureSessionKey;
         }
+        const wireSessionId = toWireSessionId(signatureSessionKey);
+        const isImageModel = isImageGenerationModel(effectiveModel);
 
         for (const req of requestObjects) {
-          // Use stable session ID for signature caching across multi-turn conversations
-          (req as any).sessionId = signatureSessionKey;
+          // Keep signatureSessionKey locally while emitting an opaque UUID on the wire.
+          (req as Record<string, unknown>).sessionId = wireSessionId;
           stripInjectedDebugFromRequestPayload(req as Record<string, unknown>);
+
+          if (headerStyle === "antigravity" && !isImageModel && req === requestRoot) {
+            prependAntigravitySystemInstruction(req);
+          }
 
           if (isClaude) {
             // Step 0: Sanitize cross-model metadata (strips Gemini signatures when sending to Claude)
@@ -1572,37 +1729,14 @@ export function prepareAntigravityRequest(
         stripInjectedDebugFromRequestPayload(requestPayload);
         sanitizeRequestPayloadForAntigravity(requestPayload);
 
-        const effectiveProjectId = projectId?.trim() || (headerStyle === "antigravity" ? generateSyntheticProjectId() : "");
+        const effectiveProjectId = projectId?.trim() || (headerStyle === "antigravity" ? ANTIGRAVITY_DEFAULT_PROJECT_ID : "");
         resolvedProjectId = effectiveProjectId;
 
         // Inject Antigravity system instruction with role "user" (CLIProxyAPI v6.6.89 compatibility)
-        // This sets request.systemInstruction.role = "user" and request.systemInstruction.parts[0].text
-        if (headerStyle === "antigravity") {
-          const existingSystemInstruction = requestPayload.systemInstruction;
-          if (existingSystemInstruction && typeof existingSystemInstruction === "object") {
-            const sys = existingSystemInstruction as Record<string, unknown>;
-            sys.role = "user";
-            if (Array.isArray(sys.parts) && sys.parts.length > 0) {
-              const firstPart = sys.parts[0] as Record<string, unknown>;
-              if (firstPart && typeof firstPart.text === "string") {
-                firstPart.text = ANTIGRAVITY_SYSTEM_INSTRUCTION + "\n\n" + firstPart.text;
-              } else {
-                sys.parts = [{ text: ANTIGRAVITY_SYSTEM_INSTRUCTION }, ...sys.parts];
-              }
-            } else {
-              sys.parts = [{ text: ANTIGRAVITY_SYSTEM_INSTRUCTION }];
-            }
-          } else if (typeof existingSystemInstruction === "string") {
-            requestPayload.systemInstruction = {
-              role: "user",
-              parts: [{ text: ANTIGRAVITY_SYSTEM_INSTRUCTION + "\n\n" + existingSystemInstruction }],
-            };
-          } else {
-            requestPayload.systemInstruction = {
-              role: "user",
-              parts: [{ text: ANTIGRAVITY_SYSTEM_INSTRUCTION }],
-            };
-          }
+        // Image generation models carry their own image-generator prompt and must not receive
+        // agentic coding assistant instructions.
+        if (headerStyle === "antigravity" && !isImageModel) {
+          prependAntigravitySystemInstruction(requestPayload);
         }
 
         const wrappedBody: Record<string, unknown> = {
@@ -1617,9 +1751,10 @@ export function prepareAntigravityRequest(
           wrappedBody.requestId = "agent-" + crypto.randomUUID();
         }
         if (wrappedBody.request && typeof wrappedBody.request === 'object') {
-          // Use stable session ID for signature caching across multi-turn conversations
+          // Keep internal signatureSessionKey for local signature caching, while
+          // sending an opaque UUID on the wire.
           sessionId = signatureSessionKey;
-          (wrappedBody.request as any).sessionId = signatureSessionKey;
+          (wrappedBody.request as Record<string, unknown>).sessionId = toWireSessionId(signatureSessionKey);
         }
 
         body = JSON.stringify(wrappedBody);
@@ -1639,43 +1774,19 @@ export function prepareAntigravityRequest(
     }
   }
 
-  if (streaming) {
-    headers.set("Accept", "text/event-stream");
-  }
-
-  // Add interleaved thinking header for Claude thinking models
-  // This enables real-time streaming of thinking tokens
-  if (isClaudeThinkingCapable) {
-    const existing = headers.get("anthropic-beta");
-    const interleavedHeader = "interleaved-thinking-2025-05-14";
-
-    if (existing) {
-      if (!existing.includes(interleavedHeader)) {
-        headers.set("anthropic-beta", `${existing},${interleavedHeader}`);
-      }
-    } else {
-      headers.set("anthropic-beta", interleavedHeader);
-    }
-  }
-
-  if (headerStyle === "antigravity") {
-    // Antigravity Hub content requests send only the Hub User-Agent, resolved now from the
-    // runtime version so stale stored fingerprint agents are never used.
-    // No X-Goog-Api-Client and no Client-Metadata header.
-    headers.set("User-Agent", getAntigravityUserAgent());
-    headers.delete("X-Goog-Api-Client");
-    headers.delete("Client-Metadata");
-  } else {
-    // Gemini CLI mode: match opencode-gemini-auth Code Assist header set exactly
-    headers.set("User-Agent", GEMINI_CLI_HEADERS["User-Agent"]);
-    headers.set("X-Goog-Api-Client", GEMINI_CLI_HEADERS["X-Goog-Api-Client"]);
-    headers.set("Client-Metadata", GEMINI_CLI_HEADERS["Client-Metadata"]);
-  }
+  const hasBody = typeof body === "string" ? body.length > 0 : body !== undefined && body !== null;
+  const cleanHeaders = buildCleanOutboundHeaders(
+    init?.headers,
+    accessToken,
+    headerStyle,
+    streaming,
+    hasBody,
+  );
   return {
     request: transformedUrl,
     init: {
       ...baseInit,
-      headers,
+      headers: cleanHeaders,
       body,
     },
     streaming,
@@ -1992,6 +2103,8 @@ export const __testExports = {
   ensureThinkingBeforeToolUseInContents,
   ensureThinkingBeforeToolUseInMessages,
   generateSyntheticProjectId,
+  toWireSessionId,
+  buildCleanOutboundHeaders,
   MIN_SIGNATURE_LENGTH,
   transformSseLine,
   transformStreamingPayload,

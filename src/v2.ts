@@ -8,12 +8,14 @@ import { authorizeAntigravity, exchangeAntigravity } from "./antigravity/oauth.t
 import { ANTIGRAVITY_REDIRECT_URI } from "./constants.ts"
 import { createAntigravityPlugin } from "./plugin.ts"
 import { accessTokenExpired, formatRefreshParts, parseRefreshParts } from "./plugin/auth.ts"
+import { loadConfig } from "./plugin/config/index.ts"
 import { OPENCODE_V2_MODEL_DEFINITIONS, buildAccountModelDefinitions, modelKeyMap, ModelCatalogCacheSchema, isPreDiscoveryGatedModel } from "./plugin/config/models-v2.ts"
 import { accountID, accountPoolIdentity, accountCredentialsIdentity, loadManagedAccounts, registerAccountManagement } from "./plugin/account-management.ts"
 import { checkAccountsQuota, type AvailableModel } from "./plugin/quota.ts"
 import { createLogger } from "./plugin/logger.ts"
 import { DISCOVERY_MIN_INTERVAL_MS, discoveryGate } from "./plugin/discovery-gate.ts"
 import { ensureProjectContext } from "./plugin/project.ts"
+import { stripDisallowedControlHeaders } from "./plugin/request.ts"
 import { executeSearch, type SearchArgs } from "./plugin/search.ts"
 import { startOAuthListener, type OAuthListener } from "./plugin/server.ts"
 import { loadAccounts, matchesAccountToken, saveAccountCredentials, updateAccountCredentials, updateAccounts, type AccountMetadataV3 } from "./plugin/storage.ts"
@@ -150,6 +152,12 @@ export const AntigravityV2Plugin = Plugin.define({
         // prevents applying that overlay again to the Antigravity envelope.
         const request = new Request(input, init)
         request.headers.delete("x-goog-api-key")
+        if (
+          request.url.includes("generativelanguage.googleapis.com") ||
+          request.url.includes("cloudcode-pa.googleapis.com")
+        ) {
+          stripDisallowedControlHeaders(request.headers)
+        }
         return send(request, { signal: init?.signal })
       },
     })
@@ -183,6 +191,7 @@ export const AntigravityV2Plugin = Plugin.define({
       hasSavedAccounts = accounts.length > 0
       if (!accounts.length) throw new Error("No enabled Google accounts. Add or enable an account first.")
       const results = await checkAccountsQuota(accounts, client, PROVIDER_ID, {
+        includeGeminiCliQuota: loadConfig(ctx.location.directory).quota_fallback === true,
         onAccountUpdated: saveAccountCredentials,
         signal: lifetime.signal,
       })
