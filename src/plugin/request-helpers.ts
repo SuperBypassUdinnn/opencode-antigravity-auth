@@ -2533,12 +2533,12 @@ function formatTypeHint(propData: Record<string, unknown>, depth = 0): string {
  * parameters from its training data.
  * 
  * @param tools - Array of tool definitions (Gemini format)
- * @param promptTemplate - Template for the signature (default: "\\n\\nSTRICT PARAMETERS: {params}.")
+ * @param promptTemplate - Template for the signature (default: "\\n\\nParameter schema: {params}.")
  * @returns Modified tools array with signatures injected
  */
 export function injectParameterSignatures(
   tools: any[],
-  promptTemplate = "\n\n⚠️ STRICT PARAMETERS: {params}.",
+  promptTemplate = "\n\nParameter schema: {params}.",
 ): any[] {
   if (!tools || !Array.isArray(tools)) return tools;
 
@@ -2548,7 +2548,7 @@ export function injectParameterSignatures(
 
     const newDeclarations = declarations.map((decl: any) => {
       // Skip if signature already injected (avoids duplicate injection)
-      if (decl.description?.includes("STRICT PARAMETERS:")) {
+      if (decl.description?.includes("Parameter schema:")) {
         return decl;
       }
 

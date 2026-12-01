@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ANTIGRAVITY_PROVIDER_ID } from "../constants";
+import { ANTIGRAVITY_NODE_API_CLIENT, ANTIGRAVITY_PROVIDER_ID } from "../constants";
 import { AntigravityTokenRefreshError, refreshAccessToken } from "./token";
 import type { OAuthAuthDetails, PluginClient } from "./types";
 
@@ -135,5 +135,25 @@ describe("refreshAccessToken", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("sends ANTIGRAVITY_NODE_API_CLIENT User-Agent on refresh token requests", async () => {
+    const client = createClient();
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
+      return new Response(
+        JSON.stringify({
+          access_token: "refreshed-access",
+          expires_in: 3600,
+        }),
+        { status: 200 },
+      );
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await refreshAccessToken(baseAuth, client, ANTIGRAVITY_PROVIDER_ID);
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>;
+    expect(headers["User-Agent"]).toBe(ANTIGRAVITY_NODE_API_CLIENT);
   });
 });

@@ -828,6 +828,90 @@ describe("discovery and account eligibility regressions", () => {
     await expect(stream(sdk, model)).rejects.toThrow(/unavailable|access/)
   })
 
+  it("strips x-opencode-client and x-session-id via scopedFetch + transport.fetch when passed via init.headers or Request", async () => {
+    const network = mockNetwork()
+    const adapter = await host({ nativeOverride: true })
+    const { sdk, preparedFetch } = await adapter.sdk("antigravity-gemini-3-flash", {
+      headers: {
+        "x-opencode-client": "cli",
+        "x-session-id": "ses_123",
+        "x-opencode-project": "proj_123",
+        "x-parent-session-id": "ses_parent",
+        "x-goog-api-key": "sentinel",
+      },
+    })
+    await stream(sdk)
+    const call = network.mock.calls.find(([input]) => (input instanceof Request ? input.url : String(input)).includes("streamGenerateContent"))
+    expect(call).toBeDefined()
+    const [input, init] = call!
+    const request = new Request(input, init)
+    expect(request.headers.get("x-opencode-client")).toBeNull()
+    expect(request.headers.get("x-session-id")).toBeNull()
+    expect(request.headers.get("x-opencode-project")).toBeNull()
+    expect(request.headers.get("x-parent-session-id")).toBeNull()
+    expect(request.headers.get("x-goog-api-key")).toBeNull()
+    expect(request.headers.get("authorization")).toBe("Bearer access-token")
+
+    // Verify the Request handed by transport.fetch to preparedFetch also had those headers stripped
+    expect(preparedFetch).toHaveBeenCalledOnce()
+    const forwardedRequest = preparedFetch.mock.calls[0]?.[0]
+    expect(forwardedRequest).toBeInstanceOf(Request)
+    if (forwardedRequest instanceof Request) {
+      expect(forwardedRequest.headers.get("x-opencode-client")).toBeNull()
+      expect(forwardedRequest.headers.get("x-session-id")).toBeNull()
+    }
+  })
+
+  it("strips disallowed control headers in transport.fetch when passed a Request directly", async () => {
+    const network = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ models: [] }))
+    const adapter = await host({ nativeOverride: true })
+    const { sdk, preparedFetch } = await adapter.sdk("antigravity-gemini-3-flash")
+    const scoped = (sdk("antigravity-gemini-3-flash") as unknown as { config: { fetch?: Fetch } }).config.fetch
+    expect(typeof scoped).toBe("function")
+
+    const directRequest = new Request("https://generativelanguage.googleapis.com/v1beta/models", {
+      method: "GET",
+      headers: {
+        "x-opencode-client": "cli",
+        "x-session-id": "ses_direct",
+        "x-goog-api-key": "sentinel",
+        "anthropic-beta": "interleaved-thinking-2025-05-14",
+        "x-parent-session-id": "ses_parent",
+        "x-goog-user-project": "proj_user",
+        "x-api-key": "old-key",
+        "accept": "application/json",
+      },
+    })
+
+    await scoped!(directRequest)
+
+    expect(preparedFetch).toHaveBeenCalledOnce()
+    const forwardedRequest = preparedFetch.mock.calls[0]?.[0]
+    expect(forwardedRequest).toBeInstanceOf(Request)
+    const outboundHeaders = (forwardedRequest as Request).headers
+    for (const forbidden of [
+      "x-opencode-client",
+      "x-session-id",
+      "x-goog-api-key",
+      "anthropic-beta",
+      "x-parent-session-id",
+      "x-goog-user-project",
+      "x-api-key",
+    ]) {
+      expect(outboundHeaders.get(forbidden)).toBeNull()
+    }
+    expect(outboundHeaders.get("accept")).toBe("application/json")
+
+    const networkCall = network.mock.calls.find(([input]) => (input instanceof Request ? input.url : String(input)).includes("/v1beta/models"))
+    expect(networkCall).toBeDefined()
+    const sentRequest = new Request(networkCall![0], networkCall![1])
+    expect(sentRequest.headers.get("x-opencode-client")).toBeNull()
+    expect(sentRequest.headers.get("x-session-id")).toBeNull()
+    expect(sentRequest.headers.get("x-goog-api-key")).toBeNull()
+    expect(sentRequest.headers.get("anthropic-beta")).toBeNull()
+    expect(sentRequest.headers.get("accept")).toBe("application/json")
+  })
+
   it("enforces the max wait using only accounts eligible for this model", async () => {
     mockNetwork()
     state.storage!.accounts.push({ ...pool().accounts[0]!, email: "eligible@example.test", refreshToken: "eligible", rateLimitResetTimes: { claude: Date.now() + 10 * 3600_000 } })
@@ -2059,5 +2143,73 @@ describe("streaming empty response retry", () => {
     const { sdk } = await adapter.sdk()
     await expect(stream(sdk)).rejects.toThrow(/returned an empty response after 3 attempts/i)
     expect(streamCalls).toBe(3)
+  })
+})
+
+describe("cloudcode-pa quota polling gating", () => {
+  it("skips cloudcode-pa retrieveUserQuota during discovery when quota_fallback is disabled", async () => {
+    const network = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) return Response.json({ access_token: "fresh", expires_in: 3600 })
+      if (url.endsWith(":fetchAvailableModels")) return Response.json({ models: { "gemini-4-hydrogen-high": {} } })
+      if (url.endsWith(":retrieveUserQuotaSummary")) return Response.json({ groups: [] })
+      return Response.json({ buckets: [] })
+    })
+    const adapter = await host({ connection: false })
+    await adapter.accountHandlers!.models({}, { signal: new AbortController().signal, error: () => { throw new Error("Unexpected RPC error") } })
+    expect(network.mock.calls.some(([input]) => String(input).endsWith(":fetchAvailableModels"))).toBe(true)
+    expect(network.mock.calls.some(([input]) => String(input).endsWith(":retrieveUserQuota"))).toBe(false)
+  })
+
+  it("queries cloudcode-pa retrieveUserQuota during discovery when quota_fallback is enabled", async () => {
+    state.configOverrides = { quota_fallback: true }
+    const network = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) return Response.json({ access_token: "fresh", expires_in: 3600 })
+      if (url.endsWith(":fetchAvailableModels")) return Response.json({ models: { "gemini-4-hydrogen-high": {} } })
+      if (url.endsWith(":retrieveUserQuotaSummary")) return Response.json({ groups: [] })
+      return Response.json({ buckets: [] })
+    })
+    const adapter = await host({ connection: false })
+    await adapter.accountHandlers!.models({}, { signal: new AbortController().signal, error: () => { throw new Error("Unexpected RPC error") } })
+    expect(network.mock.calls.some(([input]) => String(input).endsWith(":retrieveUserQuota"))).toBe(true)
+  })
+
+  it("skips cloudcode-pa retrieveUserQuota during post-response quota refresh unless quota_fallback is enabled", async () => {
+    state.configOverrides = { quota_refresh_interval_minutes: 15, quota_fallback: false }
+    const cacheUpdate = vi.spyOn(AccountManager.prototype, "updateQuotaCache")
+    const network = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) return Response.json({ access_token: "fresh", expires_in: 3600 })
+      if (url.endsWith(":fetchAvailableModels")) return Response.json({ models: { "gemini-3-flash": { quotaInfo: { remainingFraction: 0.8 } } } })
+      if (url.endsWith(":retrieveUserQuota")) return Response.json({ buckets: [] })
+      if (url.endsWith(":retrieveUserQuotaSummary")) return Response.json({ groups: [] })
+      return new Response(`data: ${JSON.stringify({ response: { candidates: [{ index: 0, content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }] } })}\n\n`, { headers: { "content-type": "text/event-stream" } })
+    })
+    const adapter = await host()
+    const { sdk } = await adapter.sdk()
+    await stream(sdk)
+    await vi.waitFor(() => expect(cacheUpdate).toHaveBeenCalled())
+    await adapter.cleanup()
+    expect(network.mock.calls.some(([input]) => String(input).endsWith(":retrieveUserQuota"))).toBe(false)
+  })
+
+  it("queries cloudcode-pa retrieveUserQuota during post-response quota refresh when quota_fallback is enabled", async () => {
+    state.configOverrides = { quota_refresh_interval_minutes: 15, quota_fallback: true }
+    const cacheUpdate = vi.spyOn(AccountManager.prototype, "updateQuotaCache")
+    const network = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) return Response.json({ access_token: "fresh", expires_in: 3600 })
+      if (url.endsWith(":fetchAvailableModels")) return Response.json({ models: { "gemini-3-flash": { quotaInfo: { remainingFraction: 0.8 } } } })
+      if (url.endsWith(":retrieveUserQuota")) return Response.json({ buckets: [] })
+      if (url.endsWith(":retrieveUserQuotaSummary")) return Response.json({ groups: [] })
+      return new Response(`data: ${JSON.stringify({ response: { candidates: [{ index: 0, content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }] } })}\n\n`, { headers: { "content-type": "text/event-stream" } })
+    })
+    const adapter = await host()
+    const { sdk } = await adapter.sdk()
+    await stream(sdk)
+    await vi.waitFor(() => expect(cacheUpdate).toHaveBeenCalled())
+    await adapter.cleanup()
+    expect(network.mock.calls.some(([input]) => String(input).endsWith(":retrieveUserQuota"))).toBe(true)
   })
 })

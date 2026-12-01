@@ -76,7 +76,7 @@ export async function registerAccountManagement(
         const storage = await readAccounts()
         const accounts = (storage?.accounts ?? []).filter(account => !id || accountID(account) === id)
         if (!accounts.length) return { report: "No saved accounts. Add a Google account first.", accounts: [] }
-        const results = await checkAccountsQuota(accounts, client, "google", { includeDisabled: !!id, onAccountUpdated: saveAccountCredentials })
+        const results = await checkAccountsQuota(accounts, client, "google", { includeDisabled: !!id, includeGeminiCliQuota: true, onAccountUpdated: saveAccountCredentials })
         const lines: string[] = []
         const reports: Array<{ id: string; email: string; disabled: boolean; report: string }> = []
         for (const result of results) {

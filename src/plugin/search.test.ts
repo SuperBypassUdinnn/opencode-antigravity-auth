@@ -135,4 +135,34 @@ describe("executeSearch", () => {
       "Bearer bearer-token-xyz",
     );
   });
+
+  it("sends unified agent envelope and canonical projectId fallback", async () => {
+    const fetchMock = mockFetch(makeResponse("ok"));
+    vi.stubGlobal("fetch", fetchMock);
+    await executeSearch({ query: "test" }, "tok", "");
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(String(init?.body));
+    expect(body.project).toBe("rising-fact-p41fc");
+    expect(body.requestType).toBe("agent");
+    expect(body.userAgent).toBe("antigravity");
+    expect(body.requestId).toMatch(/^agent-[0-9a-f-]{36}$/);
+    expect(body.request.sessionId).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("falls back to canonical projectId when projectId is 'unknown' or whitespace and preserves valid projectId", async () => {
+    const fetchMock = mockFetch(makeResponse("ok"));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await executeSearch({ query: "test" }, "tok", "unknown");
+    const [, unknownInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(unknownInit?.body)).project).toBe("rising-fact-p41fc");
+
+    await executeSearch({ query: "test" }, "tok", "   ");
+    const [, blankInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(String(blankInit?.body)).project).toBe("rising-fact-p41fc");
+
+    await executeSearch({ query: "test" }, "tok", " my-custom-project ");
+    const [, validInit] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(JSON.parse(String(validInit?.body)).project).toBe("my-custom-project");
+  });
 });

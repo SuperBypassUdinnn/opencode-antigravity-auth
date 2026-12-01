@@ -66,4 +66,69 @@ describe("sanitizeCompetingClientFingerprints", () => {
     expect(replacements).toBe(1);
     expect(JSON.parse(body).systemInstruction.parts[0].text).toBe("tools.read");
   });
+
+  it("neutralizes 'You are an AI agent running in OpenCode' harness intro", () => {
+    const input = envelope("You are an AI agent running in OpenCode, a coding agent harness. Help the user.");
+    const { body, replacements } = sanitizeCompetingClientFingerprints(input);
+    expect(replacements).toBeGreaterThanOrEqual(1);
+    expect(systemOf(body)).not.toMatch(/running in opencode|coding agent harness/i);
+    expect(systemOf(body)).toContain("You are a coding agent");
+  });
+
+  it("neutralizes OpenCode identity labels while preserving filesystem paths and repo names", () => {
+    const input = envelope(
+      "You are an AI agent running in OpenCode.\n" +
+        "<id>opencode</id><name>OpenCode</name>\n" +
+        "Read ~/.config/opencode/opencode.jsonc and opencode-antigravity-auth and opencode.db.",
+    );
+    const { body } = sanitizeCompetingClientFingerprints(input);
+    const text = systemOf(body);
+    expect(text).not.toContain("<id>opencode</id>");
+    expect(text).not.toContain("<name>OpenCode</name>");
+    expect(text).toContain("<id>coding-agent</id>");
+    expect(text).toContain("<name>coding-agent</name>");
+    expect(text).toContain("~/.config/opencode/opencode.jsonc");
+    expect(text).toContain("opencode-antigravity-auth");
+    expect(text).toContain("opencode.db");
+  });
+
+  it("sanitizes string-typed systemInstruction and leaves contents[] and tools[] byte-identical", () => {
+    const input = JSON.stringify({
+      systemInstruction: "You are an AI agent running in OpenCode. Use tools.opencode.read.",
+      contents: [{ role: "user", parts: [{ text: "You are opencode and tools.opencode.read" }] }],
+      tools: [{ functionDeclarations: [{ name: "opencode_changelog", description: "Read OpenCode changelog" }] }],
+    });
+    const { body, replacements } = sanitizeCompetingClientFingerprints(input);
+    const parsed = JSON.parse(body);
+    expect(replacements).toBeGreaterThanOrEqual(2);
+    expect(parsed.systemInstruction).not.toMatch(/running in opencode|tools\.opencode/i);
+    expect(parsed.contents[0].parts[0].text).toBe("You are opencode and tools.opencode.read");
+    expect(parsed.tools[0].functionDeclarations[0].description).toBe("Read OpenCode changelog");
+  });
+
+  it("neutralizes harness phrases and claude-code tool namespaces", () => {
+    const input = envelope("The opencode agent harness invokes tools.claude-code.run inside ~/.config/opencode.");
+    const { body, replacements } = sanitizeCompetingClientFingerprints(input);
+    const text = systemOf(body);
+    expect(replacements).toBe(2);
+    expect(text).toBe("The coding harness invokes tools.run inside ~/.config/opencode.");
+  });
+
+  it("neutralizes 'running on OpenCode', 'running for Claude Code', '<name>Claude Code</name>', and 'OpenCode coding agent harness'", () => {
+    const input = envelope(
+      "You are an AI coding assistant running on OpenCode.\n" +
+        "You are a coding agent running for Claude Code, a coding agent harness.\n" +
+        "<name>Claude Code</name>\n" +
+        "Using the OpenCode coding agent harness in ~/.config/opencode/opencode.jsonc and opencode-antigravity-auth.\n" +
+        "This session uses opencode for coding tasks.",
+    );
+    const { body, replacements } = sanitizeCompetingClientFingerprints(input);
+    const text = systemOf(body);
+    expect(replacements).toBe(4);
+    expect(text).toContain("You are a coding agent.\nYou are a coding agent.\n<name>coding-agent</name>\nUsing the coding harness in ~/.config/opencode/opencode.jsonc and opencode-antigravity-auth.");
+    expect(text).toContain("This session uses opencode for coding tasks.");
+    expect(text).not.toMatch(/running (?:on|for) (?:opencode|claude code)/i);
+    expect(text).not.toContain("<name>Claude Code</name>");
+    expect(text).not.toMatch(/opencode coding agent harness/i);
+  });
 });

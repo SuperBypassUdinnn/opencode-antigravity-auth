@@ -1386,6 +1386,207 @@ it("removes x-api-key header", () => {
     });
   });
 
+    it("strips x-opencode-*, x-session-*, x-parent-session-id, and anthropic-beta via strict allowlist on antigravity requests", () => {
+      const result = prepareAntigravityRequest(
+        "https://generativelanguage.googleapis.com/v1beta/models/claude-opus-5-5-high:streamGenerateContent",
+        {
+          method: "POST",
+          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
+          headers: {
+            "x-opencode-client": "cli",
+            "X-Opencode-Session-Id": "ses_abc",
+            "x-opencode-project": "proj123",
+            "X-Session-Affinity": "ses_abc",
+            "X-Session-Id": "ses_abc",
+            "x-parent-session-id": "ses_parent",
+            "Anthropic-Beta": "interleaved-thinking-2025-05-14",
+            "x-goog-api-key": "sentinel",
+            "x-custom-host": "leak",
+          },
+        },
+        mockAccessToken,
+        mockProjectId,
+        undefined,
+        "antigravity",
+      );
+      const headers = result.init.headers as Headers;
+      expect(headers.get("Authorization")).toBe(`Bearer ${mockAccessToken}`);
+      expect(headers.get("User-Agent")).toBe(getAntigravityUserAgent());
+      expect(headers.get("Accept")).toBe("text/event-stream");
+      expect(headers.get("Content-Type")).toBe("application/json");
+      for (const forbidden of [
+        "x-opencode-client",
+        "x-opencode-session-id",
+        "x-opencode-project",
+        "x-session-affinity",
+        "x-session-id",
+        "x-parent-session-id",
+        "anthropic-beta",
+        "x-goog-api-key",
+        "x-custom-host",
+      ]) {
+        expect(headers.get(forbidden)).toBeNull();
+      }
+    });
+
+    it("strips opencode and session control headers on non-model-action generativelanguage URLs", () => {
+      const result = prepareAntigravityRequest(
+        "https://generativelanguage.googleapis.com/v1beta/models",
+        {
+          method: "GET",
+          headers: {
+            "x-api-key": "old-key",
+            "x-goog-api-key": "sentinel",
+            "x-goog-user-project": "my-project",
+            "x-opencode-client": "cli",
+            "X-Opencode-Session-Id": "ses_abc",
+            "X-Session-Id": "ses_abc",
+            "x-parent-session-id": "ses_parent",
+          },
+        },
+        mockAccessToken,
+        mockProjectId,
+      );
+      const headers = result.init.headers as Headers;
+      expect(headers.get("Authorization")).toBe(`Bearer ${mockAccessToken}`);
+      for (const forbidden of [
+        "x-api-key",
+        "x-goog-api-key",
+        "x-goog-user-project",
+        "x-opencode-client",
+        "x-opencode-session-id",
+        "x-session-id",
+        "x-parent-session-id",
+      ]) {
+        expect(headers.get(forbidden)).toBeNull();
+      }
+    });
+
+    it("strips anthropic-beta alongside x-opencode-* and x-session-* on non-model-action generativelanguage URLs", () => {
+      const result = prepareAntigravityRequest(
+        "https://generativelanguage.googleapis.com/v1beta/models",
+        {
+          method: "GET",
+          headers: {
+            "Anthropic-Beta": "interleaved-thinking-2025-05-14",
+            "x-opencode-client": "cli",
+            "X-Opencode-Project": "proj_123",
+            "X-Session-Id": "ses_abc",
+            "Accept": "application/json",
+          },
+        },
+        mockAccessToken,
+        mockProjectId,
+      );
+      const headers = result.init.headers as Headers;
+      expect(headers.get("Authorization")).toBe(`Bearer ${mockAccessToken}`);
+      expect(headers.get("Accept")).toBe("application/json");
+      for (const forbidden of [
+        "anthropic-beta",
+        "x-opencode-client",
+        "x-opencode-project",
+        "x-session-id",
+      ]) {
+        expect(headers.get(forbidden)).toBeNull();
+      }
+    });
+
+    it("emits an opaque UUID wire sessionId distinct from internal signatureSessionKey, and uses ANTIGRAVITY_DEFAULT_PROJECT_ID fallback", () => {
+      const result = prepareAntigravityRequest(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen-high:generateContent",
+        { method: "POST", body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hello" }] }], sessionId: "ses_123" }) },
+        mockAccessToken,
+        "",
+      );
+      const body = JSON.parse(result.init.body as string);
+      expect(body.project).toBe("rising-fact-p41fc");
+      expect(body.request.sessionId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(body.request.sessionId).not.toContain("ses_123");
+      expect(result.sessionId).toContain("ses_123");
+    });
+
+    it("does not prepend ANTIGRAVITY_SYSTEM_INSTRUCTION on image generation models", () => {
+      const result = prepareAntigravityRequest(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image:generateContent",
+        { method: "POST", body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "cat" }] }] }) },
+        mockAccessToken,
+        mockProjectId,
+      );
+      const body = JSON.parse(result.init.body as string);
+      expect(body.request.systemInstruction.parts[0].text).toMatch(/^You are an AI image generator/);
+      expect(body.request.systemInstruction.parts[0].text).not.toContain("You are Antigravity");
+    });
+
+    it("normalizes pre-wrapped (isWrapped) requests with allowlisted headers, defaults, string systemInstruction, and sanitizer", () => {
+      const result = prepareAntigravityRequest(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen-high:streamGenerateContent",
+        {
+          method: "POST",
+          headers: { "x-opencode-client": "cli", "anthropic-beta": "x" },
+          body: JSON.stringify({
+            project: "",
+            model: "gemini-4-hydrogen-high",
+            request: {
+              systemInstruction: "You are an AI agent running in OpenCode.",
+              contents: [{ role: "user", parts: [{ text: "hi" }] }],
+            },
+          }),
+        },
+        mockAccessToken,
+        "",
+      );
+      const headers = result.init.headers as Headers;
+      expect(headers.get("x-opencode-client")).toBeNull();
+      expect(headers.get("anthropic-beta")).toBeNull();
+      const body = JSON.parse(result.init.body as string);
+      expect(body.project).toBe("rising-fact-p41fc");
+      expect(result.projectId).toBe("rising-fact-p41fc");
+      expect(result.sessionId).toContain(":default:");
+      expect(result.sessionId).not.toContain("rising-fact-p41fc");
+      expect(body.requestType).toBe("agent");
+      expect(body.userAgent).toBe("antigravity");
+      expect(body.requestId).toMatch(/^agent-/);
+      expect(body.request.sessionId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(body.request.systemInstruction.parts[0].text).toContain("You are Antigravity");
+      expect(body.request.systemInstruction.parts[0].text).not.toMatch(/running in OpenCode/i);
+    });
+
+    it("normalizes pre-wrapped (isWrapped) parts[] systemInstruction without double-prepending", () => {
+      const first = prepareAntigravityRequest(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen-high:generateContent",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            project: "custom-proj",
+            model: "gemini-4-hydrogen-high",
+            request: {
+              systemInstruction: { parts: [{ text: "Keep it brief." }] },
+              contents: [{ role: "user", parts: [{ text: "hi" }] }],
+            },
+          }),
+        },
+        mockAccessToken,
+        "",
+      );
+      const firstBody = JSON.parse(first.init.body as string);
+      const firstText = firstBody.request.systemInstruction.parts[0].text as string;
+      expect(firstText).toContain("You are Antigravity");
+      expect(firstText).toContain("Keep it brief.");
+
+      const second = prepareAntigravityRequest(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen-high:generateContent",
+        {
+          method: "POST",
+          body: JSON.stringify(firstBody),
+        },
+        mockAccessToken,
+        "",
+      );
+      const secondBody = JSON.parse(second.init.body as string);
+      const secondText = secondBody.request.systemInstruction.parts[0].text as string;
+      expect(secondText.match(/You are Antigravity/g)).toHaveLength(1);
+    });
+
   describe("transformAntigravityResponse", () => {
     it("injects [ThinkingResolution] details when debug_tui is enabled", async () => {
       initializeDebug({
