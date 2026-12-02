@@ -342,7 +342,6 @@ describe("AccountManager", () => {
       manager.markRateLimited(account!, 60000, "gemini", "antigravity");
 
       expect(manager.isRateLimitedForHeaderStyle(account!, "gemini", "antigravity")).toBe(true);
-      expect(manager.isRateLimitedForHeaderStyle(account!, "gemini", "gemini-cli")).toBe(false);
     });
 
     it("getAvailableHeaderStyle returns antigravity first for Gemini", () => {
@@ -360,7 +359,7 @@ describe("AccountManager", () => {
       expect(manager.getAvailableHeaderStyle(account!, "gemini")).toBe("antigravity");
     });
 
-    it("getAvailableHeaderStyle returns gemini-cli when antigravity is rate-limited", () => {
+    it("getAvailableHeaderStyle returns null when antigravity is rate-limited", () => {
       const stored: AccountStorageV4 = {
         version: 4,
         accounts: [
@@ -374,7 +373,8 @@ describe("AccountManager", () => {
 
       manager.markRateLimited(account!, 60000, "gemini", "antigravity");
 
-      expect(manager.getAvailableHeaderStyle(account!, "gemini")).toBe("gemini-cli");
+      // The legacy gemini-cli alternate pool was removed.
+      expect(manager.getAvailableHeaderStyle(account!, "gemini")).toBeNull();
     });
 
     it("getAvailableHeaderStyle returns null when both header styles are rate-limited", () => {
@@ -390,7 +390,6 @@ describe("AccountManager", () => {
       const account = manager.getCurrentOrNextForFamily("gemini");
 
       manager.markRateLimited(account!, 60000, "gemini", "antigravity");
-      manager.markRateLimited(account!, 60000, "gemini", "gemini-cli");
 
       expect(manager.getAvailableHeaderStyle(account!, "gemini")).toBeNull();
     });
@@ -427,7 +426,7 @@ describe("AccountManager", () => {
       expect(manager.getAvailableHeaderStyle(account!, "claude")).toBeNull();
     });
 
-    it("Gemini rate limits expire independently per header style", () => {
+    it("Gemini rate limits expire on the single pool", () => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date(0));
 
@@ -443,17 +442,14 @@ describe("AccountManager", () => {
       const account = manager.getCurrentOrNextForFamily("gemini");
 
       manager.markRateLimited(account!, 30000, "gemini", "antigravity");
-      manager.markRateLimited(account!, 60000, "gemini", "gemini-cli");
 
       vi.setSystemTime(new Date(35000));
 
       expect(manager.isRateLimitedForHeaderStyle(account!, "gemini", "antigravity")).toBe(false);
-      expect(manager.isRateLimitedForHeaderStyle(account!, "gemini", "gemini-cli")).toBe(true);
-
       expect(manager.getAvailableHeaderStyle(account!, "gemini")).toBe("antigravity");
     });
 
-    it("getMinWaitTimeForFamily considers both Gemini header styles", () => {
+    it("getMinWaitTimeForFamily reports the single Gemini pool", () => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date(0));
 
@@ -470,11 +466,12 @@ describe("AccountManager", () => {
 
       manager.markRateLimited(account!, 30000, "gemini", "antigravity");
 
-      expect(manager.getMinWaitTimeForFamily("gemini")).toBe(0);
-
-      manager.markRateLimited(account!, 60000, "gemini", "gemini-cli");
-
       expect(manager.getMinWaitTimeForFamily("gemini")).toBe(30000);
+
+      vi.setSystemTime(new Date(0));
+      manager.markRateLimited(account!, 60000, "gemini", "antigravity");
+
+      expect(manager.getMinWaitTimeForFamily("gemini")).toBe(60000);
     });
   });
 
@@ -685,7 +682,6 @@ describe("AccountManager", () => {
 
       expect(manager.isAccountCoolingDown(account!)).toBe(true);
       expect(manager.isRateLimitedForHeaderStyle(account!, "gemini", "antigravity")).toBe(false);
-      expect(manager.isRateLimitedForHeaderStyle(account!, "gemini", "gemini-cli")).toBe(false);
     });
   });
 
@@ -1060,16 +1056,14 @@ describe("AccountManager", () => {
       const manager = new AccountManager(undefined, stored);
       const firstAccount = manager.getCurrentOrNextForFamily("gemini");
 
-      // Mark ONLY antigravity as rate-limited (gemini-cli is still available)
+      // Mark antigravity as rate-limited
       manager.markRateLimited(firstAccount!, 60000, "gemini", "antigravity");
 
-      // Verify: antigravity is limited, gemini-cli is not
+      // Verify: antigravity is limited
       expect(manager.isRateLimitedForHeaderStyle(firstAccount!, "gemini", "antigravity")).toBe(true);
-      expect(manager.isRateLimitedForHeaderStyle(firstAccount!, "gemini", "gemini-cli")).toBe(false);
 
-      // BUG: When we explicitly request antigravity headerStyle, 
-      // we should skip this account and get the next one
-      // Current behavior: returns the same account because "family" is not fully limited
+      // When we explicitly request antigravity headerStyle, we should skip
+      // this account and get the next one
       const nextAccount = manager.getCurrentOrNextForFamily(
         "gemini", 
         null, 
@@ -1078,37 +1072,8 @@ describe("AccountManager", () => {
       );
 
       // Verifies headerStyle-aware account selection: should skip account 0
-      // because its antigravity quota is limited, even though gemini-cli is available
+      // because its antigravity quota is limited
       expect(nextAccount?.index).toBe(1);
-    });
-
-    it("returns same account when a different headerStyle is rate-limited", () => {
-      const stored: AccountStorageV4 = {
-        version: 4,
-        accounts: [
-          { refreshToken: "r1", projectId: "p1", addedAt: 1, lastUsed: 0 },
-          { refreshToken: "r2", projectId: "p2", addedAt: 1, lastUsed: 0 },
-        ],
-        activeIndex: 0,
-        activeIndexByFamily: { claude: 0, gemini: 0 },
-      };
-
-      const manager = new AccountManager(undefined, stored);
-      const firstAccount = manager.getCurrentOrNextForFamily("gemini");
-
-      // Mark gemini-cli as rate-limited (antigravity is still available)
-      manager.markRateLimited(firstAccount!, 60000, "gemini", "gemini-cli");
-
-      // When requesting antigravity, should return the same account
-      // because antigravity quota is still available
-      const nextAccount = manager.getCurrentOrNextForFamily(
-        "gemini", 
-        null, 
-        "sticky", 
-        "antigravity"  // Requesting antigravity which is NOT limited
-      );
-
-      expect(nextAccount?.index).toBe(0); // Should stay on account 0
     });
   });
 
@@ -1220,7 +1185,8 @@ describe("AccountManager", () => {
         ),
       ).toBe(30000);
 
-      expect(manager.getMinWaitTimeForFamily("gemini", "gemini-3-pro-image")).toBe(0);
+      // Without an explicit style, the single Antigravity pool reports its wait.
+      expect(manager.getMinWaitTimeForFamily("gemini", "gemini-3-pro-image")).toBe(30000);
     });
 
     describe("parseRateLimitReason", () => {
@@ -1490,7 +1456,7 @@ describe("AccountManager", () => {
         const stored: AccountStorageV4 = {
           version: 4,
           accounts: [
-            { refreshToken: "r1", projectId: "p1", addedAt: 1, lastUsed: 0, rateLimitResetTimes: { "gemini-antigravity": 70_000, "gemini-cli": 80_000 } },
+            { refreshToken: "r1", projectId: "p1", addedAt: 1, lastUsed: 0, rateLimitResetTimes: { "gemini-antigravity": 70_000, "gemini-cli": 80_000 as unknown as number } },
             { refreshToken: "r2", projectId: "p2", addedAt: 2, lastUsed: 0, rateLimitResetTimes: { "gemini-antigravity": 90_000 } },
           ],
           activeIndex: 0,
@@ -1504,7 +1470,9 @@ describe("AccountManager", () => {
         manager.clearAllRateLimitsForFamily("gemini");
 
         expect(accounts[0]!.rateLimitResetTimes["gemini-antigravity"]).toBeUndefined();
-        expect(accounts[0]!.rateLimitResetTimes["gemini-cli"]).toBeUndefined();
+        // The removed gemini-cli pool key is never cleared or written anymore;
+        // legacy persisted keys expire lazily.
+        expect(accounts[0]!.rateLimitResetTimes["gemini-cli"]).toBe(80_000);
         expect(accounts[1]!.rateLimitResetTimes["gemini-antigravity"]).toBeUndefined();
         expect(accounts[0]!.consecutiveFailures).toBe(0);
         expect(accounts[1]!.consecutiveFailures).toBe(0);

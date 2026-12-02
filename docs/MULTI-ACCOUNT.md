@@ -21,33 +21,22 @@ opencode auth login  # Run again to add more accounts
 
 - **Sticky account selection** — Sticks to the same account until rate-limited (preserves Anthropic's prompt cache)
 - **Per-model-family limits** — Rate limits tracked separately for Claude and Gemini models
-- **Antigravity-first for Gemini** — All Gemini requests use Antigravity quota first, then automatically fall back to Gemini CLI when exhausted across all accounts
+- **Single Gemini pool** — All Gemini requests use the Antigravity quota pool; the legacy Gemini CLI fallback pool was removed
 - **Smart retry threshold** — Short rate limits (≤5s) are retried on same account
 - **Exponential backoff** — Increasing delays for consecutive rate limits
 
 ---
 
-## Dual Quota Pools
+## Single Quota Pool
 
-For Gemini models, the plugin accesses **two independent quota pools** per account:
+For Gemini models, the plugin uses the **Antigravity quota pool** on the daily
+cloudcode host. The legacy Gemini CLI pool (the production cloudcode-pa
+endpoint) was removed permanently: no config option, TUI action, or fallback
+can route requests or quota polling to it anymore.
 
-| Quota Pool | When Used |
-|------------|-----------|
-| **Antigravity** | Default for all requests |
-| **Gemini CLI** | Automatic fallback between Antigravity and Gemini CLI in both directions |
-
-The pools have separate limits and eligibility; a second pool does not guarantee
-twice the available quota.
-
-### How Quota Fallback Works
-
-1. Request uses Antigravity quota on current account
-2. If rate-limited, plugin checks if ANY other account has Antigravity available
-3. If yes → switch to that account (stay on Antigravity)
-4. If no (all accounts exhausted) → fall back to Gemini CLI quota on current account
-5. Model names are automatically transformed (e.g., `gemini-3-flash` → `gemini-3-flash-preview`)
-
-Automatic fallback between pools is always enabled for Gemini requests.
+When an account is rate-limited, the plugin rotates to another account with
+Antigravity quota; if every account is exhausted, the request surfaces a
+quota-exhausted error with the reset time.
 
 ---
 
@@ -152,7 +141,7 @@ Accounts are stored in `~/.config/opencode/antigravity-accounts.json`:
 |-------|-------------|
 | `email` | Google account email |
 | `refreshToken` | OAuth refresh token (auto-managed) |
-| `projectId` | Optional. Required for Gemini CLI models. See [Troubleshooting](TROUBLESHOOTING.md#gemini-cli-permission-error). |
+| `projectId` | Optional. Google Cloud project id used for Antigravity requests. |
 | `enabled` | Optional. Set to `false` to disable account rotation. Defaults to `true`. |
 | `activeIndex` | Currently active account index |
 | `activeIndexByFamily` | Per-model-family active account (claude/gemini tracked separately) |

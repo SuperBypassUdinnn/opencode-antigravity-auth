@@ -1,51 +1,23 @@
 import { describe, it, expect } from "vitest"
 import {
   ANTIGRAVITY_ENDPOINT,
-  ANTIGRAVITY_ENDPOINT_PROD,
   ANTIGRAVITY_HUB_CHANGELISTS,
   ANTIGRAVITY_MINIMUM_VERSION,
   ANTIGRAVITY_VERSION_FALLBACK,
   CLAUDE_DESCRIPTION_PROMPT,
   CLAUDE_TOOL_SYSTEM_INSTRUCTION,
-  GEMINI_CLI_ENDPOINT,
-  GEMINI_CLI_HEADERS,
   getAntigravityHeaders,
   getAntigravityOnboardUserAgent,
   getAntigravityUserAgent,
   getEndpointFallbacks,
   getRandomizedHeaders,
   type HeaderSet,
+  type HeaderStyle,
 } from "./constants.ts"
 
 const HUB_USER_AGENT_REGEX = /^antigravity\/hub\/\d+\.\d+\.\d+ \(aidev_client; os_type=darwin; arch=arm64(; cl=\d+)?\)$/
 
-describe("GEMINI_CLI_HEADERS", () => {
-  it("matches Code Assist headers from opencode-gemini-auth", () => {
-    expect(GEMINI_CLI_HEADERS).toEqual({
-      "User-Agent": "google-api-nodejs-client/9.15.1",
-      "X-Goog-Api-Client": "gl-node/22.17.0",
-      "Client-Metadata": "ideType=IDE_UNSPECIFIED,platform=PLATFORM_UNSPECIFIED,pluginType=GEMINI",
-    })
-  })
-})
-
 describe("getRandomizedHeaders", () => {
-  describe("gemini-cli style", () => {
-    it("returns static Code Assist headers", () => {
-      const headers = getRandomizedHeaders("gemini-cli", "gemini-2.5-pro")
-      expect(headers).toEqual({
-        "User-Agent": "google-api-nodejs-client/9.15.1",
-        "X-Goog-Api-Client": "gl-node/22.17.0",
-        "Client-Metadata": "ideType=IDE_UNSPECIFIED,platform=PLATFORM_UNSPECIFIED,pluginType=GEMINI",
-      })
-    })
-
-    it("ignores requested model and keeps static User-Agent", () => {
-      const headers = getRandomizedHeaders("gemini-cli", "gemini-3-pro-preview")
-      expect(headers["User-Agent"]).toBe("google-api-nodejs-client/9.15.1")
-    })
-  })
-
   describe("antigravity style", () => {
     it("returns only the Hub User-Agent (no X-Goog-Api-Client or Client-Metadata)", () => {
       const headers = getRandomizedHeaders("antigravity")
@@ -157,21 +129,21 @@ describe("endpoints", () => {
     expect(ANTIGRAVITY_ENDPOINT).toBe("https://daily-cloudcode-pa.googleapis.com")
   })
 
-  it("keeps Gemini CLI on production", () => {
-    expect(GEMINI_CLI_ENDPOINT).toBe("https://cloudcode-pa.googleapis.com")
-    expect(ANTIGRAVITY_ENDPOINT_PROD).toBe("https://cloudcode-pa.googleapis.com")
+  it("the removed Gemini CLI production host is not an endpoint", () => {
+    // The legacy cloudcode-pa host was removed with the Gemini CLI path; only
+    // the daily Antigravity host remains.
+    for (const endpoint of getEndpointFallbacks("antigravity")) {
+      expect(endpoint).toBe("https://daily-cloudcode-pa.googleapis.com")
+    }
   })
 
-  it("getEndpointFallbacks never mixes hosts across header styles", () => {
+  it("getEndpointFallbacks only offers the daily Antigravity host", () => {
     expect(getEndpointFallbacks("antigravity")).toEqual(["https://daily-cloudcode-pa.googleapis.com"])
-    expect(getEndpointFallbacks("gemini-cli")).toEqual(["https://cloudcode-pa.googleapis.com"])
   })
 
-  it("never routes either style to a sandbox host", () => {
-    for (const style of ["antigravity", "gemini-cli"] as const) {
-      for (const endpoint of getEndpointFallbacks(style)) {
-        expect(endpoint).not.toContain("sandbox")
-      }
+  it("never routes the style to a sandbox host", () => {
+    for (const endpoint of getEndpointFallbacks("antigravity")) {
+      expect(endpoint).not.toContain("sandbox")
     }
   })
 })

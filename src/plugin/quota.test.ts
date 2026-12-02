@@ -9,7 +9,7 @@ vi.mock("./token", () => ({
   })),
 }))
 
-import { GEMINI_CLI_HEADERS, getAntigravityUserAgent } from "../constants.ts"
+import { getAntigravityUserAgent } from "../constants.ts"
 import { aggregateQuota, checkAccountsQuota, isProQuotaGroup } from "./quota.ts"
 import { refreshAccessToken } from "./token.ts"
 import type { AccountMetadataV3 } from "./storage.ts"
@@ -67,19 +67,15 @@ describe("checkAccountsQuota", () => {
           },
         })
       }
-      if (url.endsWith("/v1internal:retrieveUserQuota")) {
-        return jsonResponse({ buckets: [] })
-      }
       return jsonResponse({ error: "unexpected" }, 404)
     })
     vi.stubGlobal("fetch", fetchMock)
 
-    const [result] = await checkAccountsQuota([account], {} as PluginClient, undefined, { includeGeminiCliQuota: true })
+    const [result] = await checkAccountsQuota([account], {} as PluginClient, undefined)
 
     expect(result?.status).toBe("ok")
     expect(result?.quota?.groups.claude?.remainingFraction).toBe(0.5)
     expect(result?.quota?.groups.gemini?.remainingFraction).toBe(0.25)
-    expect(result?.geminiCliQuota).toEqual({ models: [], error: "No Gemini CLI quota available" })
     expect((result?.quota?.groups as Record<string, unknown>)["gemini-pro"]).toBeUndefined()
     expect((result?.quota?.groups as Record<string, unknown>)["gemini-flash"]).toBeUndefined()
     expect((result?.quota?.groups as Record<string, unknown>)["gemini-argon"]).toBeUndefined()
@@ -92,10 +88,8 @@ describe("checkAccountsQuota", () => {
     expect(new Headers(modelsInit?.headers).get("User-Agent")).toBe(getAntigravityUserAgent())
     expect(JSON.parse(String(modelsInit?.body))).toEqual({ project: "managed-project" })
 
-    // Gemini CLI quota buckets stay on production.
-    const cliCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith("/v1internal:retrieveUserQuota"))
-    expect(String(cliCall?.[0])).toBe("https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota")
-    expect(new Headers(cliCall?.[1]?.headers).get("User-Agent")).toBe(GEMINI_CLI_HEADERS["User-Agent"])
+    // The removed Gemini CLI quota endpoint is never contacted.
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/v1internal:retrieveUserQuota"))).toHaveLength(0)
   })
 
   it("syncs unified gemini 5h and weekly windows from retrieveUserQuotaSummary", async () => {
@@ -148,23 +142,6 @@ describe("checkAccountsQuota", () => {
     expect((result?.quota?.groups as Record<string, unknown>)["gemini-argon"]).toBeUndefined()
   })
 
-  it("shows current Gemini CLI model versions returned by Google", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input).endsWith(":fetchAvailableModels")) return jsonResponse({ models: {} })
-      return jsonResponse({ buckets: [
-        { modelId: "gemini-3.8-flash-high", remainingFraction: 0.42, resetTime: "2026-10-22T00:00:00Z" },
-        { modelId: "gemini-3.5-flash-lite", remainingFraction: 0.8 },
-        { modelId: "gemini-4-pro", remainingFraction: 0.6 },
-        { modelId: "unrelated-model", remainingFraction: 1 },
-      ] })
-    }))
-    const [result] = await checkAccountsQuota([account], {} as PluginClient, undefined, { includeGeminiCliQuota: true })
-    expect(result?.geminiCliQuota?.models.map(model => model.modelId)).toEqual([
-      "gemini-3.5-flash-lite", "gemini-3.8-flash-high", "gemini-4-pro",
-    ])
-    expect(result?.geminiCliQuota?.models[1]).toMatchObject({ remainingFraction: 0.42, resetTime: "2026-10-22T00:00:00Z" })
-  })
-
   it("never sends X-Opencode-Client header on retrieveUserQuotaSummary", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
       const url = String(input)
@@ -181,7 +158,7 @@ describe("checkAccountsQuota", () => {
     expect(new Headers(summaryCall?.[1]?.headers).get("X-Opencode-Client")).toBeNull()
   })
 
-  it("skips cloudcode-pa retrieveUserQuota by default when includeGeminiCliQuota is omitted or false", async () => {
+  it("never contacts the removed cloudcode-pa retrieveUserQuota endpoint", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.endsWith("/v1internal:fetchAvailableModels")) {
@@ -196,14 +173,10 @@ describe("checkAccountsQuota", () => {
     })
     vi.stubGlobal("fetch", fetchMock)
 
-    const [omittedResult] = await checkAccountsQuota([account], {} as PluginClient)
-    const [falseResult] = await checkAccountsQuota([account], {} as PluginClient, undefined, { includeGeminiCliQuota: false })
+    const [result] = await checkAccountsQuota([account], {} as PluginClient)
 
-    expect(omittedResult?.status).toBe("ok")
-    expect(omittedResult?.quota?.groups.gemini?.remainingFraction).toBe(0.8)
-    expect(omittedResult?.geminiCliQuota).toBeUndefined()
-    expect(falseResult?.status).toBe("ok")
-    expect(falseResult?.geminiCliQuota).toBeUndefined()
+    expect(result?.status).toBe("ok")
+    expect(result?.quota?.groups.gemini?.remainingFraction).toBe(0.8)
     expect(fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/v1internal:retrieveUserQuota"))).toHaveLength(0)
   })
 

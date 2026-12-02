@@ -30,30 +30,21 @@ export const ANTIGRAVITY_REDIRECT_URI = "http://localhost:51121/oauth-callback";
  * non-sandbox daily host only; mixing hosts can grant incompatible entitlements.
  */
 export const ANTIGRAVITY_ENDPOINT_DAILY = "https://daily-cloudcode-pa.googleapis.com";
-/** Production Cloud Code host, used by the Gemini CLI quota path. */
-export const ANTIGRAVITY_ENDPOINT_PROD = "https://cloudcode-pa.googleapis.com";
 
 /**
  * Primary endpoint for Antigravity-style requests.
  */
 export const ANTIGRAVITY_ENDPOINT = ANTIGRAVITY_ENDPOINT_DAILY;
 
-/**
- * Gemini CLI endpoint (production).
- * Used for models without :antigravity suffix.
- * Same as opencode-gemini-auth's GEMINI_CODE_ASSIST_ENDPOINT.
- */
-export const GEMINI_CLI_ENDPOINT = ANTIGRAVITY_ENDPOINT_PROD;
-
 const ANTIGRAVITY_REQUEST_ENDPOINTS = [ANTIGRAVITY_ENDPOINT] as const;
-const GEMINI_CLI_REQUEST_ENDPOINTS = [GEMINI_CLI_ENDPOINT] as const;
 
 /**
  * Endpoints to try, in order, for a header style. Antigravity never falls back
- * across hosts; Gemini CLI stays on production.
+ * across hosts. The legacy Gemini CLI production host has been removed; the
+ * daily host is the only endpoint this plugin talks to.
  */
-export function getEndpointFallbacks(style: HeaderStyle): readonly string[] {
-  return style === "gemini-cli" ? GEMINI_CLI_REQUEST_ENDPOINTS : ANTIGRAVITY_REQUEST_ENDPOINTS;
+export function getEndpointFallbacks(_style: HeaderStyle): readonly string[] {
+  return ANTIGRAVITY_REQUEST_ENDPOINTS;
 }
 
 /**
@@ -157,12 +148,6 @@ export const ANTIGRAVITY_HEADERS = {
   "User-Agent": getAntigravityUserAgent(ANTIGRAVITY_VERSION_FALLBACK),
 } as const;
 
-export const GEMINI_CLI_HEADERS = {
-  "User-Agent": "google-api-nodejs-client/9.15.1",
-  "X-Goog-Api-Client": "gl-node/22.17.0",
-  "Client-Metadata": "ideType=IDE_UNSPECIFIED,platform=PLATFORM_UNSPECIFIED,pluginType=GEMINI",
-} as const;
-
 export type HeaderSet = {
   "User-Agent": string;
   "X-Goog-Api-Client"?: string;
@@ -174,17 +159,14 @@ export type HeaderSet = {
  * API client values: the Hub User-Agent is tied to the manifest release and CL.
  */
 export function getRandomizedHeaders(style: HeaderStyle, model?: string): HeaderSet {
-  if (style === "gemini-cli") {
-    return {
-      "User-Agent": GEMINI_CLI_HEADERS["User-Agent"],
-      "X-Goog-Api-Client": GEMINI_CLI_HEADERS["X-Goog-Api-Client"],
-      "Client-Metadata": GEMINI_CLI_HEADERS["Client-Metadata"],
-    };
-  }
   return getAntigravityHeaders();
 }
 
-export type HeaderStyle = "antigravity" | "gemini-cli";
+/**
+ * Request styles. The legacy "gemini-cli" style (production cloudcode-pa host,
+ * Gemini CLI headers, and its quota pool) has been permanently removed.
+ */
+export type HeaderStyle = "antigravity";
 
 /**
  * Provider identifier shared between the plugin loader and credential store.

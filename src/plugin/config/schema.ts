@@ -267,35 +267,12 @@ export const AntigravityConfigSchema = z.object({
    * @default 300 (5 minutes)
    */
   max_rate_limit_wait_seconds: z.number().min(0).max(3600).default(300),
-  
-  /**
-   * Allow Gemini requests to fall back to the Gemini CLI quota pool (legacy
-   * cloudcode-pa endpoint) when the Antigravity pool is exhausted.
-   *
-   * When false (default): the Gemini CLI path stays closed. An exhausted
-   * Antigravity pool surfaces a quota-exhausted error with the reset time
-   * instead of the legacy endpoint's 403 SUBSCRIPTION_REQUIRED license
-   * rejection, and `cli_first` has no effect.
-   * When true: the automatic fallback between Antigravity and Gemini CLI
-   * quotas is restored, and `cli_first` can route Gemini models to the
-   * Gemini CLI pool first.
-   *
-   * @default false
-   */
-  quota_fallback: z.boolean().default(false),
 
-  /**
-   * Prefer gemini-cli routing before Antigravity for Gemini models.
-   * Requires `quota_fallback: true`; otherwise the Gemini CLI path is closed
-   * and this option is ignored.
-   *
-   * When false (default): Antigravity is tried first, then gemini-cli.
-   * When true: gemini-cli is tried first, then Antigravity.
-   *
-   * @default false
-   */
-  cli_first: z.boolean().default(false),
-  
+  // The legacy Gemini CLI quota pool (cloudcode-pa endpoint) was removed
+  // permanently. The former `quota_fallback` and `cli_first` options no longer
+  // exist: an exhausted Antigravity pool always surfaces a quota-exhausted
+  // error with its reset time.
+
   /**
    * Strategy for selecting accounts when making requests.
    * Env override: OPENCODE_ANTIGRAVITY_ACCOUNT_SELECTION_STRATEGY
@@ -500,8 +477,6 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   proactive_refresh_buffer_seconds: 1800,
   proactive_refresh_check_interval_seconds: 300,
   max_rate_limit_wait_seconds: 300,
-  quota_fallback: false,
-  cli_first: false,
   account_selection_strategy: 'hybrid',
   pid_offset_enabled: false,
   free_account_first: true,

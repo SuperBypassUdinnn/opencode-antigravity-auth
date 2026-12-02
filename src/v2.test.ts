@@ -757,8 +757,7 @@ describe("discovery and account eligibility regressions", () => {
     expect(state.storage?.accounts[0]?.refreshToken).toBe("quota-rotated")
   })
 
-  it("does not rotate toward an ineligible account and falls back to CLI when quota_fallback is enabled", async () => {
-    state.configOverrides = { quota_fallback: true }
+  it("does not rotate toward an ineligible account", async () => {
     const network = mockNetwork()
     state.storage!.accounts[0]!.refreshToken = "gemini-ineligible"
     state.storage!.accounts.push({ ...pool().accounts[0]!, email: "gemini-eligible@example.test", refreshToken: "gemini-eligible", rateLimitResetTimes: { "gemini-antigravity": Date.now() + 3600_000 } })
@@ -773,12 +772,15 @@ describe("discovery and account eligibility regressions", () => {
       if (++checks >= 3) controller.abort(new Error("bounded after three rotation checks"))
       return result
     })
+    // Every account is blocked (ineligible catalog entry, rate-limited pool)
+    // and the removed CLI fallback cannot rescue the request, so no upstream
+    // call is made at all.
     await stream(sdk, id, controller.signal).catch(() => [])
     expect(checks).toBeLessThanOrEqual(1)
-    expect(network.mock.calls.some(([input]) => (input instanceof Request ? input.url : String(input)).includes(":streamGenerateContent"))).toBe(true)
+    expect(network.mock.calls.some(([input]) => (input instanceof Request ? input.url : String(input)).includes(":streamGenerateContent"))).toBe(false)
   })
 
-  it("keeps the Gemini CLI fallback closed when quota_fallback is disabled", async () => {
+  it("keeps the removed Gemini CLI fallback closed", async () => {
     const network = mockNetwork()
     state.storage!.accounts[0]!.refreshToken = "gemini-ineligible"
     state.storage!.accounts.push({ ...pool().accounts[0]!, email: "gemini-eligible@example.test", refreshToken: "gemini-eligible", rateLimitResetTimes: { "gemini-antigravity": Date.now() + 3600_000 } })
@@ -2146,8 +2148,8 @@ describe("streaming empty response retry", () => {
   })
 })
 
-describe("cloudcode-pa quota polling gating", () => {
-  it("skips cloudcode-pa retrieveUserQuota during discovery when quota_fallback is disabled", async () => {
+describe("cloudcode-pa quota polling closure", () => {
+  it("never queries cloudcode-pa retrieveUserQuota during discovery", async () => {
     const network = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
       const url = input instanceof Request ? input.url : String(input)
       if (url.includes("oauth2.googleapis.com/token")) return Response.json({ access_token: "fresh", expires_in: 3600 })
@@ -2161,22 +2163,8 @@ describe("cloudcode-pa quota polling gating", () => {
     expect(network.mock.calls.some(([input]) => String(input).endsWith(":retrieveUserQuota"))).toBe(false)
   })
 
-  it("queries cloudcode-pa retrieveUserQuota during discovery when quota_fallback is enabled", async () => {
-    state.configOverrides = { quota_fallback: true }
-    const network = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
-      const url = input instanceof Request ? input.url : String(input)
-      if (url.includes("oauth2.googleapis.com/token")) return Response.json({ access_token: "fresh", expires_in: 3600 })
-      if (url.endsWith(":fetchAvailableModels")) return Response.json({ models: { "gemini-4-hydrogen-high": {} } })
-      if (url.endsWith(":retrieveUserQuotaSummary")) return Response.json({ groups: [] })
-      return Response.json({ buckets: [] })
-    })
-    const adapter = await host({ connection: false })
-    await adapter.accountHandlers!.models({}, { signal: new AbortController().signal, error: () => { throw new Error("Unexpected RPC error") } })
-    expect(network.mock.calls.some(([input]) => String(input).endsWith(":retrieveUserQuota"))).toBe(true)
-  })
-
-  it("skips cloudcode-pa retrieveUserQuota during post-response quota refresh unless quota_fallback is enabled", async () => {
-    state.configOverrides = { quota_refresh_interval_minutes: 15, quota_fallback: false }
+  it("never queries cloudcode-pa retrieveUserQuota during post-response quota refresh", async () => {
+    state.configOverrides = { quota_refresh_interval_minutes: 15 }
     const cacheUpdate = vi.spyOn(AccountManager.prototype, "updateQuotaCache")
     const network = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
       const url = input instanceof Request ? input.url : String(input)
@@ -2192,24 +2180,5 @@ describe("cloudcode-pa quota polling gating", () => {
     await vi.waitFor(() => expect(cacheUpdate).toHaveBeenCalled())
     await adapter.cleanup()
     expect(network.mock.calls.some(([input]) => String(input).endsWith(":retrieveUserQuota"))).toBe(false)
-  })
-
-  it("queries cloudcode-pa retrieveUserQuota during post-response quota refresh when quota_fallback is enabled", async () => {
-    state.configOverrides = { quota_refresh_interval_minutes: 15, quota_fallback: true }
-    const cacheUpdate = vi.spyOn(AccountManager.prototype, "updateQuotaCache")
-    const network = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
-      const url = input instanceof Request ? input.url : String(input)
-      if (url.includes("oauth2.googleapis.com/token")) return Response.json({ access_token: "fresh", expires_in: 3600 })
-      if (url.endsWith(":fetchAvailableModels")) return Response.json({ models: { "gemini-3-flash": { quotaInfo: { remainingFraction: 0.8 } } } })
-      if (url.endsWith(":retrieveUserQuota")) return Response.json({ buckets: [] })
-      if (url.endsWith(":retrieveUserQuotaSummary")) return Response.json({ groups: [] })
-      return new Response(`data: ${JSON.stringify({ response: { candidates: [{ index: 0, content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }] } })}\n\n`, { headers: { "content-type": "text/event-stream" } })
-    })
-    const adapter = await host()
-    const { sdk } = await adapter.sdk()
-    await stream(sdk)
-    await vi.waitFor(() => expect(cacheUpdate).toHaveBeenCalled())
-    await adapter.cleanup()
-    expect(network.mock.calls.some(([input]) => String(input).endsWith(":retrieveUserQuota"))).toBe(true)
   })
 })

@@ -140,7 +140,8 @@ export interface RateLimitState {
 export interface RateLimitStateV3 {
   claude?: number;
   "gemini-antigravity"?: number;
-  "gemini-cli"?: number;
+  // Legacy persisted "gemini-cli" keys remain readable through the index
+  // signature but are never written; the pool was removed.
   [key: string]: number | undefined;
 }
 
