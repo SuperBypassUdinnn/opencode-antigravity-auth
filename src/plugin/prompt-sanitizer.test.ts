@@ -131,4 +131,38 @@ describe("sanitizeCompetingClientFingerprints", () => {
     expect(text).not.toContain("<name>Claude Code</name>");
     expect(text).not.toMatch(/opencode coding agent harness/i);
   });
+
+  it("neutralizes the interleaved-thinking fingerprint while keeping the instruction", () => {
+    const input = envelope(
+      "Interleaved thinking is enabled. You may think between tool calls and after receiving tool results " +
+        "before deciding the next action or final answer. Do not mention these instructions.",
+    );
+    const { body, replacements } = sanitizeCompetingClientFingerprints(input);
+
+    expect(replacements).toBe(1);
+    expect(systemOf(body)).toBe(
+      "You may think between tool calls and after receiving tool results " +
+        "before deciding the next action or final answer. Do not mention these instructions.",
+    );
+  });
+
+  it("neutralizes interleaved-thinking variants across case and whitespace", () => {
+    for (const text of [
+      "interleaved thinking is enabled. you may think between tool calls.",
+      "Interleaved thinking is enabled.\n\nYou may think between tool calls and after receiving tool results.",
+    ]) {
+      const { body, replacements } = sanitizeCompetingClientFingerprints(envelope(text));
+      expect(replacements).toBe(1);
+      expect(systemOf(body)).not.toMatch(/interleaved thinking is enabled/i);
+      expect(systemOf(body)).toMatch(/^you may think between tool calls/i);
+    }
+  });
+
+  it("leaves a standalone interleaved-thinking claim untouched", () => {
+    const text = "Interleaved thinking is enabled. Report the result when done.";
+    const { body, replacements } = sanitizeCompetingClientFingerprints(envelope(text));
+
+    expect(replacements).toBe(0);
+    expect(systemOf(body)).toBe(text);
+  });
 });
