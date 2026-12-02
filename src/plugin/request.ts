@@ -881,11 +881,19 @@ export interface PrepareRequestOptions {
  * system text of any size passes. The official Hub client is never affected
  * because its prompt never names another agent. These strings are prose to the
  * model, so neutralising them changes nothing about behaviour.
+ *
+ * A second fingerprint family was isolated on 2026-12-02 from a Claude Sonnet
+ * 5.5 request: the sentence pair "Interleaved thinking is enabled. You may
+ * think between tool calls…" that OpenCode injects for interleaved-thinking
+ * models. Replaying a captured request flipped 200 <-> 429 purely on that pair
+ * while arbitrary filler of the same or larger size passed, and dropping only
+ * the leading claim left the actionable instruction intact and passed.
  */
 type PatternReplacement = string | ((match: string, ...args: unknown[]) => string);
 
 const COMPETING_CLIENT_PATTERNS: ReadonlyArray<readonly [RegExp, PatternReplacement]> = [
   [/tools\.(?:opencode|claude[-_]?code)\b/gi, "tools"],
+  [/interleaved thinking is enabled\.\s*(?=you may think between tool calls)/gi, ""],
   [
     /you are (?:an? )?(?:ai )?(?:coding )?(?:agent|assistant) running (?:in|on|for) (?:opencode|claude code|claude-code)(?:,\s*a coding agent harness)?\b/gi,
     "You are a coding agent",

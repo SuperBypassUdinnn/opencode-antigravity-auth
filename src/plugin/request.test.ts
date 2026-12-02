@@ -1551,6 +1551,37 @@ it("removes x-api-key header", () => {
       expect(body.request.systemInstruction.parts[0].text).not.toMatch(/running in OpenCode/i);
     });
 
+    it("sanitizes the interleaved-thinking fingerprint in the final prepared Claude body", () => {
+      const result = prepareAntigravityRequest(
+        "https://generativelanguage.googleapis.com/v1beta/models/antigravity-claude-sonnet-5-5:streamGenerateContent",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            project: "",
+            model: "claude-sonnet-5-5-medium",
+            request: {
+              systemInstruction: {
+                parts: [
+                  {
+                    text:
+                      "Interleaved thinking is enabled. You may think between tool calls and after receiving tool results " +
+                      "before deciding the next action or final answer.",
+                  },
+                ],
+              },
+              contents: [{ role: "user", parts: [{ text: "hi" }] }],
+            },
+          }),
+        },
+        mockAccessToken,
+        "",
+      );
+      const body = JSON.parse(result.init.body as string);
+      const text = body.request.systemInstruction.parts[0].text as string;
+      expect(text).not.toMatch(/interleaved thinking is enabled/i);
+      expect(text).toContain("You may think between tool calls");
+    });
+
     it("normalizes pre-wrapped (isWrapped) parts[] systemInstruction without double-prepending", () => {
       const first = prepareAntigravityRequest(
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen-high:generateContent",
