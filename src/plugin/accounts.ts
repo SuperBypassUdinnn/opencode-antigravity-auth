@@ -166,6 +166,22 @@ export function parseForbiddenQuotaReason(
   return undefined;
 }
 
+/**
+ * Deterministic Code Assist eligibility rejection (403 PERMISSION_DENIED):
+ * Google refuses generateContent for accounts that do not meet the
+ * "Gemini Code Assist for individuals" requirements (age verification).
+ * Retrying the same account cannot succeed until the user completes the
+ * verification on the Google account, so the account is benched like a
+ * missing product license instead of paying for another attempt each round.
+ */
+export function isCodeAssistEligibilityRejection(
+  status: number,
+  body: { reason?: string; message?: string },
+): boolean {
+  if (status !== 403) return false;
+  return /not eligible for gemini code assist for individuals/i.test(body.message ?? "");
+}
+
 export function calculateBackoffMs(
   reason: RateLimitReason,
   consecutiveFailures: number,
@@ -1122,6 +1138,30 @@ export class AccountManager {
   }
 
   /**
+   * Summarize license/eligibility benches for the family among selectable
+   * accounts. Selection consults this when no account is available, so a pool
+   * whose every enabled account carries a deterministic 403 bench (product
+   * license or Code Assist eligibility) fails fast with the remediation
+   * instead of a generic "rate-limited for 12h" message.
+   */
+  licenseBenchSummary(family: ModelFamily, eligible: (account: ManagedAccount) => boolean = () => true): {
+    allBenched: boolean;
+    benchedCount: number;
+    enabledCount: number;
+    reasons: string[];
+  } {
+    const candidates = this.accounts.filter(account => account.enabled !== false && eligible(account));
+    const benched = candidates.filter(account => isLicenseBlocked(account, family));
+    const reasons = [...new Set(benched.map(account => account.licenseBlockReason ?? "SUBSCRIPTION_REQUIRED"))];
+    return {
+      allBenched: candidates.length > 0 && benched.length === candidates.length,
+      benchedCount: benched.length,
+      enabledCount: candidates.length,
+      reasons,
+    };
+  }
+
+  /**
    * Mark an account as used after a successful API request.
    * This updates the lastUsed timestamp for freshness calculations.
    * Should be called AFTER request completion, not during account selection.
@@ -1611,7 +1651,10 @@ export class AccountManager {
       }
       const licenseBlockedUntil = a.licenseBlockedUntil?.[family];
       if (licenseBlockedUntil !== undefined && licenseBlockedUntil > now) {
-        causes.push(`product license missing (${a.licenseBlockReason ?? "SUBSCRIPTION_REQUIRED"}, benched ${formatWaitTime(licenseBlockedUntil - now)})`);
+        const benchCause = a.licenseBlockReason === "CODE_ASSIST_ELIGIBILITY"
+          ? `code assist eligibility (verify age at accounts.google.com; benched ${formatWaitTime(licenseBlockedUntil - now)})`
+          : `product license missing (${a.licenseBlockReason ?? "SUBSCRIPTION_REQUIRED"}, benched ${formatWaitTime(licenseBlockedUntil - now)})`;
+        causes.push(benchCause);
       }
       const softQuota = evaluateSoftQuota(
         a,

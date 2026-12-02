@@ -236,6 +236,20 @@ describe("account management clearLimits", () => {
     const { handlers } = await host()
     const result = await handlers.clearLimits({}, callContext)
     expect(result.cleared).toBe(0)
-    expect(result.message).toMatch(/No rate-limit markers/)
+    expect(result.message).toMatch(/No rate-limit/)
+  })
+
+  it("releases license and eligibility benches so a fixed account can return", async () => {
+    const { handlers } = await host()
+    const target = state.storage!.accounts[1]!
+    target.licenseBlockedUntil = { gemini: Date.now() + 12 * 3600_000 }
+    target.licenseBlockReason = "CODE_ASSIST_ELIGIBILITY"
+
+    const result = await handlers.clearLimits({ id: accountID(target) }, callContext)
+
+    expect(result.cleared).toBe(1)
+    expect(state.storage?.accounts[1]?.licenseBlockedUntil).toBeUndefined()
+    expect(state.storage?.accounts[1]?.licenseBlockReason).toBeUndefined()
+    expect(result.message).toMatch(/license-bench/)
   })
 })

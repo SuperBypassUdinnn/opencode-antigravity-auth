@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { AccountManager, isBareCapacityExhausted, isLicenseBlocked, type ModelFamily, type HeaderStyle, parseForbiddenQuotaReason, parseRateLimitReason, calculateBackoffMs, type RateLimitReason, resolveQuotaGroup } from "./accounts";
+import { AccountManager, isBareCapacityExhausted, isCodeAssistEligibilityRejection, isLicenseBlocked, type ModelFamily, type HeaderStyle, parseForbiddenQuotaReason, parseRateLimitReason, calculateBackoffMs, type RateLimitReason, resolveQuotaGroup } from "./accounts";
 import { saveAccounts, type AccountStorageV4 } from "./storage";
 import type { OAuthAuthDetails } from "./types";
 
@@ -1276,6 +1276,35 @@ describe("AccountManager", () => {
       it("leaves a plain forbidden request alone", () => {
         expect(parseForbiddenQuotaReason("PERMISSION_DENIED", "The caller does not have permission")).toBeUndefined();
         expect(parseForbiddenQuotaReason(undefined, undefined)).toBeUndefined();
+      });
+    });
+
+    describe("isCodeAssistEligibilityRejection", () => {
+      const googleMessage =
+        "Your current account is not eligible for Gemini Code Assist for individuals. " +
+        "To use Gemini Code Assist for individuals you must be 18 years old or older.";
+
+      it("matches the exact Google eligibility message on a 403", () => {
+        expect(isCodeAssistEligibilityRejection(403, { reason: "PERMISSION_DENIED", message: googleMessage })).toBe(true);
+      });
+
+      it("matches case-insensitively and without the reason field", () => {
+        expect(isCodeAssistEligibilityRejection(403, { message: googleMessage.toLowerCase() })).toBe(true);
+        expect(isCodeAssistEligibilityRejection(403, {})).toBe(false);
+      });
+
+      it("ignores non-403 statuses carrying the same message", () => {
+        expect(isCodeAssistEligibilityRejection(429, { message: googleMessage })).toBe(false);
+        expect(isCodeAssistEligibilityRejection(500, { message: googleMessage })).toBe(false);
+      });
+
+      it("ignores unrelated 403 bodies", () => {
+        expect(
+          isCodeAssistEligibilityRejection(403, { reason: "PERMISSION_DENIED", message: "The caller does not have permission" }),
+        ).toBe(false);
+        expect(
+          isCodeAssistEligibilityRejection(403, { reason: "SUBSCRIPTION_REQUIRED", message: "product license missing" }),
+        ).toBe(false);
       });
     });
 
