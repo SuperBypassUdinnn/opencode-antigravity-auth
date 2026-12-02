@@ -24,11 +24,11 @@ Antigravity is Google's **Unified Gateway API** for accessing multiple AI models
 | Environment | URL | Status |
 |-------------|-----|--------|
 | **Antigravity Hub** | `https://daily-cloudcode-pa.googleapis.com` | Consumer Antigravity requests |
-| **Gemini CLI** | `https://cloudcode-pa.googleapis.com` | Separate Gemini CLI quota |
 
-Antigravity consumer requests stay on the non-sandbox daily host. Do not retry
-them against Gemini CLI's production host: its entitlements and quota responses
-can differ. See the [current protocol and migration notes](OPENCODE-V2.md).
+Antigravity consumer requests stay on the non-sandbox daily host. The legacy
+Gemini CLI production host (`https://cloudcode-pa.googleapis.com`) was removed
+from the plugin: no request or quota poll reaches it anymore. See the
+[current protocol and migration notes](OPENCODE-V2.md).
 
 ### API Actions
 

@@ -195,7 +195,7 @@ export function calculateBackoffMs(
   }
 }
 
-export type BaseQuotaKey = "claude" | "gemini-antigravity" | "gemini-cli";
+export type BaseQuotaKey = "claude" | "gemini-antigravity";
 export type QuotaKey = BaseQuotaKey | `${BaseQuotaKey}:${string}`;
 
 export interface ManagedAccount {
@@ -254,7 +254,9 @@ function getQuotaKey(family: ModelFamily, headerStyle: HeaderStyle, model?: stri
   if (family === "claude") {
     return "claude";
   }
-  const base = headerStyle === "gemini-cli" ? "gemini-cli" : "gemini-antigravity";
+  // The legacy gemini-cli pool was removed; gemini-family limits always live
+  // on the single Antigravity pool key.
+  const base = "gemini-antigravity";
   if (model) {
     return `${base}:${model}`;
   }
@@ -271,10 +273,7 @@ function isRateLimitedForFamily(account: ManagedAccount, family: ModelFamily, mo
     return isRateLimitedForQuotaKey(account, "claude");
   }
   
-  const antigravityIsLimited = isRateLimitedForHeaderStyle(account, family, "antigravity", model);
-  const cliIsLimited = isRateLimitedForHeaderStyle(account, family, "gemini-cli", model);
-  
-  return antigravityIsLimited && cliIsLimited;
+  return isRateLimitedForHeaderStyle(account, family, "antigravity", model);
 }
 
 function isRateLimitedForHeaderStyle(account: ManagedAccount, family: ModelFamily, headerStyle: HeaderStyle, model?: string | null): boolean {
@@ -349,6 +348,8 @@ function modelHasAvailableQuota(groupData: QuotaGroupSummary | undefined, model:
 /** Family a persisted rate-limit key belongs to, or null when unrecognized. */
 function familyForQuotaKey(key: QuotaKey): ModelFamily | null {
   if (key === "claude") return "claude";
+  // "gemini-cli" is recognized only to classify keys persisted before that
+  // pool was removed; no new gemini-cli key is ever written.
   if (key.startsWith("gemini-antigravity") || key.startsWith("gemini-cli")) return "gemini";
   return null;
 }
@@ -1171,9 +1172,7 @@ export class AccountManager {
         delete account.rateLimitResetTimes.claude;
       } else {
         const antigravityKey = getQuotaKey(family, "antigravity", model);
-        const cliKey = getQuotaKey(family, "gemini-cli", model);
         delete account.rateLimitResetTimes[antigravityKey];
-        delete account.rateLimitResetTimes[cliKey];
       }
       account.consecutiveFailures = 0;
     }
@@ -1247,21 +1246,15 @@ export class AccountManager {
     if (family === "claude") {
       return isRateLimitedForHeaderStyle(account, family, "antigravity") ? null : "antigravity";
     }
-    if (!isRateLimitedForHeaderStyle(account, family, "antigravity", model)) {
-      return "antigravity";
-    }
-    if (!isRateLimitedForHeaderStyle(account, family, "gemini-cli", model)) {
-      return "gemini-cli";
-    }
-    return null;
+    return isRateLimitedForHeaderStyle(account, family, "antigravity", model) ? null : "antigravity";
   }
 
   /**
    * Check if any OTHER account has antigravity quota available for the given family/model.
    * 
-   * Used to determine whether to switch accounts vs fall back to gemini-cli:
+   * Used to decide whether rotating to another account can help:
    * - If true: Switch to another account (preserve antigravity priority)
-   * - If false: All accounts exhausted antigravity, safe to fall back to gemini-cli
+   * - If false: Every account has exhausted Antigravity for this family/model
    *
    * Accounts held back by the soft quota guard count as unavailable here, because
    * selection skips them: reporting them as available makes every round switch
@@ -1284,8 +1277,7 @@ export class AccountManager {
     softQuotaCacheTtlMs: number = 0,
     weeklySoftQuotaThresholdPercent: number = 100,
   ): boolean {
-    // Claude has no gemini-cli fallback - always return false
-    // (This method is only relevant for Gemini's dual quota pools)
+    // Claude has no alternate pool - always return false
     if (family === "claude") {
       return false;
     }
@@ -1304,14 +1296,14 @@ export class AccountManager {
         return false;
       }
       // Accounts above the soft quota threshold are skipped by selection, so
-      // they cannot justify switching instead of falling back to gemini-cli.
+      // they cannot justify switching to another account either.
       if (isOverSoftQuotaThreshold(acc, family, softQuotaThresholdPercent, softQuotaCacheTtlMs, model, weeklySoftQuotaThresholdPercent)) {
         return false;
       }
       // Clear expired rate limits before checking
       clearExpiredRateLimits(acc);
       // A license-benched account is skipped by selection, so it cannot
-      // justify switching instead of falling back to gemini-cli either.
+      // justify switching to another account either.
       if (isLicenseBlocked(acc, family)) {
         return false;
       }
@@ -1534,7 +1526,7 @@ export class AccountManager {
         blockers.push(poolBlockedForMs(a, headerStyle));
       } else {
         // For Gemini, account becomes available when EITHER pool expires for this model/family
-        blockers.push(Math.min(poolBlockedForMs(a, "antigravity"), poolBlockedForMs(a, "gemini-cli")));
+        blockers.push(poolBlockedForMs(a, "antigravity"));
       }
       if (a.coolingDownUntil !== undefined && a.coolingDownUntil > now) {
         blockers.push(a.coolingDownUntil - now);
@@ -1605,7 +1597,7 @@ export class AccountManager {
           causes.push(`claude quota rate-limited (resets in ${formatWaitTime(t - now)})`);
         }
       } else {
-        const pools = strict && headerStyle ? [headerStyle] : (["antigravity", "gemini-cli"] as HeaderStyle[]);
+        const pools = strict && headerStyle ? [headerStyle] : (["antigravity"] as HeaderStyle[]);
         for (const style of pools) {
           const pending = [a.rateLimitResetTimes[getQuotaKey(family, style, model)], a.rateLimitResetTimes[getQuotaKey(family, style)]]
             .filter((t): t is number => t !== undefined && t > now);

@@ -134,12 +134,13 @@ Then restart OpenCode.
 
 ---
 
-## Gemini CLI Permission Error
+## Permission Denied on a Cloud Project
 
-When using Gemini CLI models, you may see:
+If Antigravity requests fail with a Cloud project permission error:
 > Permission 'cloudaicompanion.companions.generateChat' denied on resource '//cloudaicompanion.googleapis.com/projects/...'
 
-**Why this happens:** The plugin defaults to a predefined project ID that doesn't exist in your Google Cloud account. Antigravity models work, but Gemini CLI models need your own project.
+**Why this happens:** The plugin resolves a project for your account; if the
+resolved project does not exist in your Google Cloud account, requests fail.
 
 **Solution:**
 

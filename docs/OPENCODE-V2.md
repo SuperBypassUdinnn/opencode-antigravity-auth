@@ -79,8 +79,9 @@ OpenCode credentials before removing the pool entry. Routine checks skip
 disabled accounts; explicitly checking one still verifies its access. Opening
 the menu itself does not refresh saved credentials.
 
-Quota details show one account at a time. Both Antigravity and Gemini CLI quotas
-are displayed when available. In V2, `antigravity-*` inference uses Antigravity
+Quota details show one account at a time. Antigravity quotas are displayed when
+available; the legacy Gemini CLI quota display was removed with that pool. In
+V2, `antigravity-*` inference uses Antigravity
 OAuth. Native Google API-key models are hidden while an Antigravity OAuth
 connection is selected. Switching to an API-key connection restores those models.
 
@@ -109,8 +110,7 @@ cleanup aborts in-flight work and stops refresh resources.
 The migration also updates the Hub identity and version manifest, uses the
 non-sandbox daily endpoint for consumer Antigravity requests, removes unsupported
 project metadata, and strips the Google SDK API key before OAuth requests.
-The legacy V1 entrypoint keeps Gemini CLI's separate production endpoint and
-OAuth behavior. In V2, ordinary Gemini model IDs retain OpenCode's native Google
+In V2, ordinary Gemini model IDs retain OpenCode's native Google
 transport; use `antigravity-*` IDs for this plugin's OAuth account pool.
 
 The Google OAuth client, scopes, and callback remain those of the existing Hub

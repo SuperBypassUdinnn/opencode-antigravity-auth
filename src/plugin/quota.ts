@@ -1,8 +1,6 @@
 import {
   ANTIGRAVITY_ENDPOINT,
-  ANTIGRAVITY_ENDPOINT_PROD,
   getAntigravityUserAgent,
-  getRandomizedHeaders,
   ANTIGRAVITY_PROVIDER_ID,
 } from "../constants";
 import { accessTokenExpired, formatRefreshParts, parseRefreshParts } from "./auth";
@@ -74,28 +72,6 @@ export interface QuotaSummary {
   error?: string;
 }
 
-// Gemini CLI quota types
-export interface GeminiCliQuotaModel {
-  modelId: string;
-  remainingFraction: number;
-  resetTime?: string;
-}
-
-export interface GeminiCliQuotaSummary {
-  models: GeminiCliQuotaModel[];
-  error?: string;
-}
-
-interface RetrieveUserQuotaResponse {
-  buckets?: {
-    remainingAmount?: string;
-    remainingFraction?: number;
-    resetTime?: string;
-    tokenType?: string;
-    modelId?: string;
-  }[];
-}
-
 export type AccountQuotaStatus = "ok" | "disabled" | "error";
 
 export interface AccountQuotaResult {
@@ -105,7 +81,6 @@ export interface AccountQuotaResult {
   error?: string;
   disabled?: boolean;
   quota?: QuotaSummary;
-  geminiCliQuota?: GeminiCliQuotaSummary;
   updatedAccount?: AccountMetadataV3;
 }
 
@@ -332,68 +307,6 @@ async function fetchUserQuotaSummary(
   }
 }
 
-async function fetchGeminiCliQuota(
-  accessToken: string,
-  projectId: string,
-): Promise<RetrieveUserQuotaResponse> {
-  const endpoint = ANTIGRAVITY_ENDPOINT_PROD;
-  const body = projectId ? { project: projectId } : {};
-  
-  try {
-    const response = await fetchWithTimeout(`${endpoint}/v1internal:retrieveUserQuota`, {
-      method: "POST",
-      headers: {
-        ...getRandomizedHeaders("gemini-cli"),
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-    });
-
-    if (response.ok) {
-      const data = (await response.json()) as RetrieveUserQuotaResponse;
-      return data;
-    }
-
-    // Non-OK response - return empty buckets
-    return { buckets: [] };
-  } catch {
-    // Network error or timeout - return empty buckets
-    return { buckets: [] };
-  }
-}
-
-function aggregateGeminiCliQuota(response: RetrieveUserQuotaResponse): GeminiCliQuotaSummary {
-  const models: GeminiCliQuotaModel[] = [];
-  
-  if (!response.buckets || response.buckets.length === 0) {
-    return { models };
-  }
-
-  for (const bucket of response.buckets) {
-    if (!bucket.modelId) {
-      continue;
-    }
-    
-    // Keep the model versions returned by Google instead of a dated allowlist.
-    const modelId = bucket.modelId;
-    if (!modelId.startsWith("gemini-")) {
-      continue;
-    }
-    
-    models.push({
-      modelId: bucket.modelId,
-      remainingFraction: normalizeRemainingFraction(bucket.remainingFraction),
-      resetTime: bucket.resetTime,
-    });
-  }
-
-  // Sort by model ID for consistent display
-  models.sort((a, b) => a.modelId.localeCompare(b.modelId));
-
-  return { models };
-}
-
 function applyAccountUpdates(account: AccountMetadataV3, auth: OAuthAuthDetails): AccountMetadataV3 | undefined {
   const parts = parseRefreshParts(auth.refresh);
   if (!parts.refreshToken) {
@@ -421,7 +334,6 @@ export async function checkAccountsQuota(
   providerId = ANTIGRAVITY_PROVIDER_ID,
   options: {
     includeDisabled?: boolean;
-    includeGeminiCliQuota?: boolean;
     onAccountUpdated?: (original: AccountMetadataV3, updated: AccountMetadataV3) => Promise<unknown>;
     signal?: AbortSignal;
     concurrency?: number;
@@ -483,15 +395,11 @@ export async function checkAccountsQuota(
         if (options.signal?.aborted) throw options.signal.reason;
 
         let quotaResult: QuotaSummary;
-        let geminiCliQuotaResult: GeminiCliQuotaSummary | undefined;
-        
-        // Fetch Antigravity models, optional Gemini CLI quotas, and user quota summary in parallel
-        const [antigravityResponse, geminiCliResponse, userQuotaSummary] = await Promise.all([
+
+        // Fetch Antigravity models and the multi-tier user quota summary in parallel
+        const [antigravityResponse, userQuotaSummary] = await Promise.all([
           fetchAvailableModels(auth.access ?? "", projectContext.effectiveProjectId)
             .catch((error): FetchAvailableModelsResponse => ({ models: undefined })),
-          options.includeGeminiCliQuota === true
-            ? fetchGeminiCliQuota(auth.access ?? "", projectContext.effectiveProjectId)
-            : Promise.resolve<RetrieveUserQuotaResponse | undefined>(undefined),
           fetchUserQuotaSummary(auth.access ?? "", projectContext.effectiveProjectId),
         ]);
 
@@ -538,23 +446,12 @@ export async function checkAccountsQuota(
           }
         }
 
-        // Process Gemini CLI quota (only when requested)
-        if (geminiCliResponse !== undefined) {
-          geminiCliQuotaResult = aggregateGeminiCliQuota(geminiCliResponse);
-          if (geminiCliResponse.buckets === undefined || geminiCliResponse.buckets.length === 0) {
-            geminiCliQuotaResult.error = geminiCliQuotaResult.models.length === 0
-              ? "No Gemini CLI quota available"
-              : undefined;
-          }
-        }
-
         results[currentIndex] = {
           index: currentIndex,
           email: account.email,
           status: "ok",
           disabled,
           quota: quotaResult,
-          geminiCliQuota: geminiCliQuotaResult,
           updatedAccount,
         };
         

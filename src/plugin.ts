@@ -134,7 +134,6 @@ async function triggerAsyncQuotaRefreshForAccount(
   client: PluginClient,
   providerId: string,
   intervalMinutes: number,
-  includeGeminiCliQuota = false,
 ): Promise<void> {
   if (intervalMinutes <= 0) return;
   
@@ -163,7 +162,6 @@ async function triggerAsyncQuotaRefreshForAccount(
     }
     
     const results = await checkAccountsQuota([singleAccount], client, providerId, {
-      includeGeminiCliQuota,
       onAccountUpdated: saveAccountCredentials,
     });
     const updatedAccount = results[0]?.updatedAccount;
@@ -1120,7 +1118,7 @@ const rateLimitStateByAccountQuota = new Map<string, RateLimitState>();
  * Get rate limit backoff with time-window deduplication.
  * 
  * @param accountIndex - The account index
- * @param quotaKey - The quota key (e.g., "gemini-cli", "gemini-antigravity", "claude")
+ * @param quotaKey - The quota key (e.g., "gemini-antigravity", "claude")
  * @param serverRetryAfterMs - Server-provided retry delay (if any)
  * @param maxBackoffMs - Maximum backoff delay in milliseconds (default 60000)
  * @returns { attempt, delayMs, isDuplicate } - isDuplicate=true if within dedup window
@@ -1186,7 +1184,9 @@ function resetAllRateLimitStateForAccount(accountIndex: number): void {
 
 function headerStyleToQuotaKey(headerStyle: HeaderStyle, family: ModelFamily): string {
   if (family === "claude") return "claude";
-  return headerStyle === "antigravity" ? "gemini-antigravity" : "gemini-cli";
+  // The legacy gemini-cli pool was removed; gemini always maps to the
+  // Antigravity pool key.
+  return "gemini-antigravity";
 }
 
 // Track consecutive non-429 failures per account to prevent infinite loops
@@ -1991,12 +1991,10 @@ export const createAntigravityPlugin = (providerId: string) => async (
             forbiddenDetail = undefined;
             
             const accountCount = accountManager.getEnabledAccounts().filter(eligible).length;
-            const routingDecision = resolveHeaderRoutingDecision(urlString, family, config);
+            const routingDecision = resolveHeaderRoutingDecision(urlString, family);
             const {
-              cliFirst,
               preferredHeaderStyle,
               explicitQuota,
-              allowQuotaFallback,
             } = routingDecision;
             
             if (accountCount === 0) {
@@ -2024,28 +2022,6 @@ export const createAntigravityPlugin = (providerId: string) => async (
               config.free_account_first && accountRound === 1,
             );
 
-            if (!account && allowQuotaFallback) {
-              const alternateHeaderStyle: HeaderStyle =
-                preferredHeaderStyle === "antigravity" ? "gemini-cli" : "antigravity";
-              account = accountManager.getCurrentOrNextForFamily(
-                family,
-                model,
-                config.account_selection_strategy,
-                alternateHeaderStyle,
-                config.pid_offset_enabled,
-                config.soft_quota_threshold_percent,
-                softQuotaCacheTtlMs,
-                eligible,
-                config.weekly_soft_quota_threshold_percent,
-                config.free_account_first && accountRound === 1,
-              );
-              if (account) {
-                pushDebug(
-                  `selected-by-fallback idx=${account.index} preferred=${preferredHeaderStyle} alternate=${alternateHeaderStyle}`,
-                );
-              }
-            }
-            
             if (!account) {
               if (accountManager.areAllAccountsOverSoftQuota(family, config.soft_quota_threshold_percent, softQuotaCacheTtlMs, model, eligible, config.weekly_soft_quota_threshold_percent)) {
                 const threshold = config.soft_quota_threshold_percent;
@@ -2079,7 +2055,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
                 continue;
               }
 
-              const strictWait = !allowQuotaFallback;
+              const strictWait = true;
               // All accounts are rate-limited - wait and retry
               const waitMs = accountManager.getMinWaitTimeForFamily(
                 family,
@@ -2348,8 +2324,8 @@ export const createAntigravityPlugin = (providerId: string) => async (
             let shouldSwitchAccount = false;
             
             // Determine header style from model suffix:
-            // - Models with antigravity- prefix -> use Antigravity quota
-            // - Gemini models without explicit prefix -> follow cli_first
+            // - Every model resolves to the Antigravity pool; the removed
+            //   gemini-cli pool no longer participates in routing.
             // - Claude models -> always use Antigravity
             let headerStyle = preferredHeaderStyle;
             pushDebug(`headerStyle=${headerStyle} explicit=${explicitQuota}`);
@@ -2357,55 +2333,9 @@ export const createAntigravityPlugin = (providerId: string) => async (
             // Check if this header style is rate-limited for this account
             if (accountManager.isRateLimitedForHeaderStyle(account, family, headerStyle, model)) {
               debugLogToFile(`[SelectionGate] selected-but-skipped account=${account.index} email=${account.email ?? "-"} family=${family} style=${headerStyle} model=${model ?? "-"} reason=rate-limited-for-style`);
-              // Antigravity-first fallback: exhaust antigravity across ALL accounts before gemini-cli
-              if (allowQuotaFallback && family === "gemini" && headerStyle === "antigravity") {
-                // Check if ANY other account has antigravity available
-                if (accountManager.hasOtherAccountWithAntigravityAvailable(account.index, family, model, eligible, config.soft_quota_threshold_percent, softQuotaCacheTtlMs, config.weekly_soft_quota_threshold_percent)) {
-                  // Switch to another account with antigravity (preserve antigravity priority)
-                  pushDebug(`antigravity rate-limited on account ${account.index}, but available on other accounts. Switching.`);
-                  shouldSwitchAccount = true;
-                } else {
-                  // All accounts exhausted antigravity - fall back to gemini-cli on this account
-                  const alternateStyle = accountManager.getAvailableHeaderStyle(account, family, model);
-                  const fallbackStyle = resolveQuotaFallbackHeaderStyle({
-                    family,
-                    headerStyle,
-                    alternateStyle,
-                  });
-                  if (fallbackStyle) {
-                    await showToast(
-                      `Antigravity quota exhausted on all accounts. Using Gemini CLI quota.`,
-                      "warning"
-                    );
-                    headerStyle = fallbackStyle;
-                    pushDebug(`all-accounts antigravity exhausted, quota fallback: ${headerStyle}`);
-                  } else {
-                    shouldSwitchAccount = true;
-                  }
-                }
-              } else if (allowQuotaFallback && family === "gemini") {
-                // gemini-cli rate-limited - try alternate style (antigravity) on same account
-                const alternateStyle = accountManager.getAvailableHeaderStyle(account, family, model);
-                const fallbackStyle = resolveQuotaFallbackHeaderStyle({
-                  family,
-                  headerStyle,
-                  alternateStyle,
-                });
-                if (fallbackStyle) {
-                  const quotaName = headerStyle === "gemini-cli" ? "Gemini CLI" : "Antigravity";
-                  const altQuotaName = fallbackStyle === "gemini-cli" ? "Gemini CLI" : "Antigravity";
-                  await showToast(
-                    `${quotaName} quota exhausted, using ${altQuotaName} quota`,
-                    "warning"
-                  );
-                  headerStyle = fallbackStyle;
-                  pushDebug(`quota fallback: ${headerStyle}`);
-                } else {
-                  shouldSwitchAccount = true;
-                }
-              } else {
-                shouldSwitchAccount = true;
-              }
+              // The legacy gemini-cli pool was removed, so a rate-limited style
+              // can only be resolved by rotating to another account.
+              shouldSwitchAccount = true;
             }
             
             while (!shouldSwitchAccount) {
@@ -2725,48 +2655,12 @@ export const createAntigravityPlugin = (providerId: string) => async (
                       }
 
                       // All accounts exhausted for Antigravity on THIS model.
-                      // Before falling back to gemini-cli, check if it's the last option (automatic fallback)
-                      if (allowQuotaFallback) {
-                        const alternateStyle = accountManager.getAvailableHeaderStyle(account, family, model);
-                        const fallbackStyle = resolveQuotaFallbackHeaderStyle({
-                          family,
-                          headerStyle,
-                          alternateStyle,
-                        });
-                        if (fallbackStyle) {
-                          const safeModelName = model || "this model";
-                          await showToast(
-                            `Antigravity quota exhausted for ${safeModelName}. Switching to Gemini CLI quota...`,
-                            "warning"
-                          );
-                          headerStyle = fallbackStyle;
-                          pushDebug(`quota fallback: ${headerStyle}`);
-                          continue;
-                        }
-                      }
-                    } else if (headerStyle === "gemini-cli") {
-                      if (allowQuotaFallback) {
-                        const alternateStyle = accountManager.getAvailableHeaderStyle(account, family, model);
-                        const fallbackStyle = resolveQuotaFallbackHeaderStyle({
-                          family,
-                          headerStyle,
-                          alternateStyle,
-                        });
-                        if (fallbackStyle) {
-                          const safeModelName = model || "this model";
-                          await showToast(
-                            `Gemini CLI quota exhausted for ${safeModelName}. Switching to Antigravity quota...`,
-                            "warning"
-                          );
-                          headerStyle = fallbackStyle;
-                          pushDebug(`quota fallback: ${headerStyle}`);
-                          continue;
-                        }
-                      }
+                      // The legacy gemini-cli fallback pool was removed, so the
+                      // only options are another account or waiting.
                     }
                   }
 
-                  const quotaName = headerStyle === "antigravity" ? "Antigravity" : "Gemini CLI";
+                  const quotaName = "Antigravity";
 
                   if (accountCount > 1) {
                     const quotaMsg = bodyInfo.quotaResetTime
@@ -2833,7 +2727,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
                   );
 
                   if (quotaReason === "QUOTA_EXHAUSTED") {
-                    const quotaName = headerStyle === "antigravity" ? "Antigravity" : "Gemini CLI";
+                    const quotaName = "Antigravity";
                     const retryAfterMs = bodyInfo.retryDelayMs
                       ?? (config.default_retry_after_seconds ?? 60) * 1000;
                     const cooldownMs = accountManager.markRateLimitedWithReason(
@@ -2956,7 +2850,6 @@ export const createAntigravityPlugin = (providerId: string) => async (
                       client,
                       providerId,
                       config.quota_refresh_interval_minutes,
-                      config.quota_fallback === true,
                     );
                     quotaRefreshes.add(quotaRefresh);
                     void quotaRefresh.then(() => quotaRefreshes.delete(quotaRefresh), () => quotaRefreshes.delete(quotaRefresh));
@@ -3260,7 +3153,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
                     family,
                     model,
                     preferredHeaderStyle,
-                    !allowQuotaFallback,
+                    true,
                     eligible,
                     config.soft_quota_threshold_percent,
                     softQuotaCacheTtlMs,
@@ -3274,7 +3167,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
                       family,
                       model,
                       preferredHeaderStyle,
-                      !allowQuotaFallback,
+                      true,
                       eligible,
                       config.soft_quota_threshold_percent,
                       softQuotaCacheTtlMs,
@@ -3401,7 +3294,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
 
                 if (menuResult.mode === "check") {
                   console.log("\n📊 Checking quotas for all accounts...\n");
-                  const results = await checkAccountsQuota(existingStorage.accounts, client, providerId, { includeGeminiCliQuota: true });
+                  const results = await checkAccountsQuota(existingStorage.accounts, client, providerId);
                   let storageUpdated = false;
                   
                   for (const res of results) {
@@ -3451,28 +3344,10 @@ export const createAntigravityPlugin = (providerId: string) => async (
                       return ` (resets ${formatResetStamp(resetTime)})`;
                     };
 
-                    // Display Gemini CLI Quota first (as requested - swap order)
-                    const hasGeminiCli = res.geminiCliQuota && res.geminiCliQuota.models.length > 0;
-                    console.log(`\n  ┌─ Gemini CLI Quota`);
-                    if (!hasGeminiCli) {
-                      const errorMsg = res.geminiCliQuota?.error || "No Gemini CLI quota available";
-                      console.log(`  │  └─ ${errorMsg}`);
-                    } else {
-                      const models = res.geminiCliQuota!.models;
-                      models.forEach((model, idx) => {
-                        const isLast = idx === models.length - 1;
-                        const connector = isLast ? "└─" : "├─";
-                        const bar = createProgressBar(model.remainingFraction);
-                        const reset = formatReset(model.resetTime);
-                        const modelName = model.modelId.padEnd(29);
-                        console.log(`  │  ${connector} ${modelName} ${bar}${reset}`);
-                      });
-                    }
-
-                    // Display Antigravity Quota second
+                    // Display Antigravity quota (the legacy Gemini CLI quota
+                    // display was removed with that pool)
                     const hasAntigravity = res.quota && Object.keys(res.quota.groups).length > 0;
-                    console.log(`  │`);
-                    console.log(`  └─ Antigravity Quota`);
+                    console.log(`\n  └─ Antigravity Quota`);
                     if (!hasAntigravity) {
                       const errorMsg = res.quota?.error || "No quota information available";
                       console.log(`     └─ ${errorMsg}`);
@@ -4216,66 +4091,39 @@ function getModelFamilyFromUrl(urlString: string): ModelFamily {
   return family;
 }
 
-function resolveQuotaFallbackHeaderStyle(input: {
-  family: ModelFamily;
-  headerStyle: HeaderStyle;
-  alternateStyle: HeaderStyle | null;
-}): HeaderStyle | null {
-  if (input.family !== "gemini") {
-    return null;
-  }
-  if (!input.alternateStyle || input.alternateStyle === input.headerStyle) {
-    return null;
-  }
-  return input.alternateStyle;
-}
-
 type HeaderRoutingDecision = {
-  cliFirst: boolean;
   preferredHeaderStyle: HeaderStyle;
   explicitQuota: boolean;
-  allowQuotaFallback: boolean;
 };
 
 function resolveHeaderRoutingDecision(
   urlString: string,
   family: ModelFamily,
-  config: AntigravityConfig,
 ): HeaderRoutingDecision {
-  // The Gemini CLI quota path is closed unless explicitly opted in via
-  // quota_fallback: the legacy cloudcode-pa endpoint rejects accounts without
-  // a Code Assist license (403 SUBSCRIPTION_REQUIRED), so an exhausted
-  // Antigravity pool should surface a quota-exhausted error instead of
-  // license noise from a pool these accounts cannot use.
-  const quotaFallback = config.quota_fallback === true;
-  const cliFirst = getCliFirst(config) && quotaFallback;
-  const preferredHeaderStyle = getHeaderStyleFromUrl(urlString, family, cliFirst);
+  // The Gemini CLI path (legacy cloudcode-pa host) has been removed entirely:
+  // the daily Antigravity host is the only backend, and an exhausted pool
+  // surfaces a quota-exhausted error instead of license noise from a pool
+  // these accounts cannot use.
+  const preferredHeaderStyle = getHeaderStyleFromUrl(urlString, family);
   const explicitQuota = isExplicitQuotaFromUrl(urlString);
   return {
-    cliFirst,
     preferredHeaderStyle,
     explicitQuota,
-    allowQuotaFallback: family === "gemini" && quotaFallback,
   };
-}
-
-function getCliFirst(config: AntigravityConfig): boolean {
-  return (config as AntigravityConfig & { cli_first?: boolean }).cli_first ?? false;
 }
 
 function getHeaderStyleFromUrl(
   urlString: string,
   family: ModelFamily,
-  cliFirst: boolean = false,
 ): HeaderStyle {
   if (family === "claude") {
     return "antigravity";
   }
   const modelWithSuffix = extractModelFromUrlWithSuffix(urlString);
   if (!modelWithSuffix) {
-    return cliFirst ? "gemini-cli" : "antigravity";
+    return "antigravity";
   }
-  const { quotaPreference } = resolveModelWithTier(modelWithSuffix, { cli_first: cliFirst });
+  const { quotaPreference } = resolveModelWithTier(modelWithSuffix);
   return quotaPreference ?? "antigravity";
 }
 
@@ -4291,7 +4139,6 @@ function isExplicitQuotaFromUrl(urlString: string): boolean {
 export const __testExports = {
   getHeaderStyleFromUrl,
   resolveHeaderRoutingDecision,
-  resolveQuotaFallbackHeaderStyle,
   parseBodyInfoFromText,
   buildQuotaExhaustedMessage,
   SILENT_WAIT_BUDGET_MS,

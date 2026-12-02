@@ -123,13 +123,11 @@ describe("getMinWaitTimeForFamily with a soft-quota-blocked pool", () => {
     expect(waitMs).toBe(0);
   });
 
-  it("reports the real reset once every pool is rate-limited", () => {
+  it("reports the real reset once the pool is rate-limited", () => {
     const manager = createManager();
     const accounts = manager.getAccounts();
     manager.markRateLimited(accounts[0]!, 3_600_000, "gemini", "antigravity");
     manager.markRateLimited(accounts[1]!, 3_600_000, "gemini", "antigravity");
-    manager.markRateLimited(accounts[0]!, 3_600_000, "gemini", "gemini-cli");
-    manager.markRateLimited(accounts[1]!, 3_600_000, "gemini", "gemini-cli");
 
     const waitMs = manager.getMinWaitTimeForFamily("gemini", null, "antigravity", false);
 

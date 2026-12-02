@@ -5,6 +5,7 @@
  * to their actual API model names and corresponding thinking configurations.
  */
 
+import type { HeaderStyle } from "../../constants";
 import type { ResolvedModel, ThinkingTier, GoogleSearchConfig } from "./types";
 import {
   SEEDED_ADVERTISED_TIER_SUFFIX_IDS,
@@ -14,9 +15,7 @@ import {
   resolveModelFamilyForRouting,
 } from "../config/models";
 
-export interface ModelResolverOptions {
-  cli_first?: boolean;
-}
+export interface ModelResolverOptions {}
 
 /**
  * Thinking tier budgets by model family.
@@ -277,7 +276,7 @@ export function publishedTierFor(model: string, level: string | undefined): Thin
  * and corresponding thinking configuration.
  *
  * Quota routing:
- * - Default to Antigravity quota unless cli_first is enabled for Gemini models
+ * - Always resolve to the Antigravity quota pool
  * - Fallback to Gemini CLI happens at account rotation level when Antigravity is exhausted
  * - "antigravity-" prefix marks explicit quota (no fallback allowed)
  * - Claude and image models always use Antigravity
@@ -289,10 +288,10 @@ export function publishedTierFor(model: string, level: string | undefined): Thin
  * - "claude-opus-4-6-thinking-medium" → { quotaPreference: "antigravity" }
  *
  * @param requestedModel - The model name from the request
- * @param options - Optional configuration including cli_first preference
+ * @param options - Reserved resolver options (kept for call-site compatibility)
  * @returns Resolved model with thinking configuration
  */
-export function resolveModelWithTier(requestedModel: string, options: ModelResolverOptions = {}): ResolvedModel {
+export function resolveModelWithTier(requestedModel: string, _options: ModelResolverOptions = {}): ResolvedModel {
   const isAntigravity = QUOTA_PREFIX_REGEX.test(requestedModel);
   const modelWithoutQuota = requestedModel.replace(QUOTA_PREFIX_REGEX, "");
 
@@ -305,10 +304,9 @@ export function resolveModelWithTier(requestedModel: string, options: ModelResol
   const isImageModel = IMAGE_GENERATION_MODELS.test(modelWithoutQuota);
   const isClaudeModel = modelWithoutQuota.toLowerCase().includes("claude");
   
-  // All models default to Antigravity quota unless cli_first is enabled
-  // Fallback to gemini-cli happens at the account rotation level when Antigravity is exhausted
-  const preferGeminiCli = options.cli_first === true && !isAntigravity && !isImageModel && !isClaudeModel;
-  const quotaPreference = preferGeminiCli ? "gemini-cli" as const : "antigravity" as const;
+  // All models resolve to the Antigravity quota pool. The legacy gemini-cli
+  // pool was removed, so there is no alternate preference.
+  const quotaPreference = "antigravity" as const;
   const explicitQuota = isAntigravity || isImageModel;
 
   const isGemini3 = modelWithoutQuota.toLowerCase().startsWith("gemini-3");
@@ -435,61 +433,37 @@ export function budgetToGemini3Level(budget: number): ThinkingTier {
 }
 
 /**
- * Resolves model name for a specific headerStyle (quota fallback support).
- * Transforms model names when switching between gemini-cli and antigravity quotas.
- * 
- * Issue #103: When quota fallback occurs, model names need to be transformed:
- * - gemini-3-flash-preview (gemini-cli) → gemini-3-flash (antigravity)
- * - gemini-3-pro-preview (gemini-cli) → gemini-3-pro-low (antigravity)
- * - gemini-3-flash (antigravity) → gemini-3-flash-preview (gemini-cli)
+ * Resolves the wire model for a request. The legacy gemini-cli style and its
+ * preview-name mapping were removed together with the Gemini CLI path, so
+ * every model resolves through the Antigravity pipeline.
  */
 export function resolveModelForHeaderStyle(
   requestedModel: string,
-  headerStyle: "antigravity" | "gemini-cli"
+  headerStyle: HeaderStyle
 ): ResolvedModel {
   const lower = requestedModel.toLowerCase();
   const isGemini3 = lower.includes("gemini-3");
-  
-  if (!isGemini3) {
+
+  if (!isGemini3 || headerStyle !== "antigravity") {
     return resolveModelWithTier(requestedModel);
   }
 
-  if (headerStyle === "antigravity") {
-    let transformedModel = requestedModel
-      .replace(/-preview-customtools$/i, "")
-      .replace(/-preview$/i, "")
-      .replace(/^antigravity-/i, "");
-    
-    const isGemini3Pro = isGemini3ProModel(transformedModel);
-    const hasTierSuffix = /-(low|medium|high)$/i.test(transformedModel);
-    const isImageModel = IMAGE_GENERATION_MODELS.test(transformedModel);
-    
-    // Don't add tier suffix to image models - they don't support thinking
-    if (isGemini3Pro && !hasTierSuffix && !isImageModel) {
-      transformedModel = `${transformedModel}-low`;
-    }
-    
-    const prefixedModel = `antigravity-${transformedModel}`;
-    return resolveModelWithTier(prefixedModel);
-  }
-  
-  if (headerStyle === "gemini-cli") {
-    let transformedModel = requestedModel
-      .replace(/^antigravity-/i, "")
-      .replace(/-(low|medium|high)$/i, "");
+  let transformedModel = requestedModel
+    .replace(/-preview-customtools$/i, "")
+    .replace(/-preview$/i, "")
+    .replace(/^antigravity-/i, "");
 
-    const hasPreviewSuffix = /-preview($|-)/i.test(transformedModel);
-    if (!hasPreviewSuffix) {
-      transformedModel = `${transformedModel}-preview`;
-    }
-    
-    return {
-      ...resolveModelWithTier(transformedModel),
-      quotaPreference: "gemini-cli",
-    };
+  const isGemini3Pro = isGemini3ProModel(transformedModel);
+  const hasTierSuffix = /-(low|medium|high)$/i.test(transformedModel);
+  const isImageModel = IMAGE_GENERATION_MODELS.test(transformedModel);
+
+  // Don't add tier suffix to image models - they don't support thinking
+  if (isGemini3Pro && !hasTierSuffix && !isImageModel) {
+    transformedModel = `${transformedModel}-low`;
   }
 
-  return resolveModelWithTier(requestedModel);
+  const prefixedModel = `antigravity-${transformedModel}`;
+  return resolveModelWithTier(prefixedModel);
 }
 
 /**

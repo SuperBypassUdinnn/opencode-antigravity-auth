@@ -3,25 +3,20 @@ import { describe, expect, it } from "vitest";
 
 import { DEFAULT_CONFIG } from "./schema";
 
-describe("cli_first config", () => {
-  it("includes cli_first default in DEFAULT_CONFIG", () => {
-    expect(DEFAULT_CONFIG).toHaveProperty("cli_first", false);
+describe("removed Gemini CLI config options", () => {
+  it("no longer exposes quota_fallback or cli_first", () => {
+    expect(DEFAULT_CONFIG).not.toHaveProperty("quota_fallback");
+    expect(DEFAULT_CONFIG).not.toHaveProperty("cli_first");
   });
 
-  it("documents cli_first in the JSON schema", () => {
+  it("removes cli_first and quota_fallback from the JSON schema", () => {
     const schemaPath = new URL("../../../assets/antigravity.schema.json", import.meta.url);
     const schema = JSON.parse(readFileSync(schemaPath, "utf8")) as {
       properties?: Record<string, { type?: string; default?: unknown; description?: string }>;
     };
 
-    const cliFirst = schema.properties?.cli_first;
-    expect(cliFirst).toBeDefined();
-    expect(cliFirst).toMatchObject({
-      type: "boolean",
-      default: false,
-    });
-    expect(typeof cliFirst?.description).toBe("string");
-    expect(cliFirst?.description?.length ?? 0).toBeGreaterThan(0);
+    expect(schema.properties?.cli_first).toBeUndefined();
+    expect(schema.properties?.quota_fallback).toBeUndefined();
   });
 });
 

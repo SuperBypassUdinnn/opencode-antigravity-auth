@@ -152,10 +152,7 @@ export const AntigravityV2Plugin = Plugin.define({
         // prevents applying that overlay again to the Antigravity envelope.
         const request = new Request(input, init)
         request.headers.delete("x-goog-api-key")
-        if (
-          request.url.includes("generativelanguage.googleapis.com") ||
-          request.url.includes("cloudcode-pa.googleapis.com")
-        ) {
+        if (request.url.includes("generativelanguage.googleapis.com")) {
           stripDisallowedControlHeaders(request.headers)
         }
         return send(request, { signal: init?.signal })
@@ -191,7 +188,6 @@ export const AntigravityV2Plugin = Plugin.define({
       hasSavedAccounts = accounts.length > 0
       if (!accounts.length) throw new Error("No enabled Google accounts. Add or enable an account first.")
       const results = await checkAccountsQuota(accounts, client, PROVIDER_ID, {
-        includeGeminiCliQuota: loadConfig(ctx.location.directory).quota_fallback === true,
         onAccountUpdated: saveAccountCredentials,
         signal: lifetime.signal,
       })

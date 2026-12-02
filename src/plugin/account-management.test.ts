@@ -181,7 +181,7 @@ describe("account management", () => {
     expect(lines[1]).toContain("Antigravity gemini:")
   })
 
-  it("requests Gemini CLI quota when running manual quotas RPC", async () => {
+  it("manual quotas RPC no longer requests the removed Gemini CLI quota", async () => {
     const { handlers } = await host()
     const [account] = await handlers.list({}, callContext)
     vi.mocked(checkAccountsQuota).mockResolvedValueOnce([{
@@ -192,12 +192,9 @@ describe("account management", () => {
 
     await handlers.quotas({ id: account!.id }, callContext)
 
-    expect(checkAccountsQuota).toHaveBeenCalledWith(
-      expect.any(Array),
-      expect.anything(),
-      "google",
-      expect.objectContaining({ includeGeminiCliQuota: true }),
-    )
+    const call = vi.mocked(checkAccountsQuota).mock.calls.at(-1)
+    expect(call).toBeDefined()
+    expect(call![3]).not.toHaveProperty("includeGeminiCliQuota")
   })
 })
 

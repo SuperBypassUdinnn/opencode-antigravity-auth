@@ -1,4 +1,4 @@
-# Antigravity + Gemini CLI OAuth Plugin for Opencode
+# Antigravity OAuth Plugin for Opencode
 
 [![npm version](https://img.shields.io/npm/v/opencode-antigravity-auth.svg)](https://www.npmjs.com/package/opencode-antigravity-auth)
 [![npm beta](https://img.shields.io/npm/v/opencode-antigravity-auth/beta.svg?label=beta)](https://www.npmjs.com/package/opencode-antigravity-auth)
@@ -48,7 +48,7 @@ Models are discovered from your enabled accounts and cached for an hour. Availab
 Inside OpenCode, open **`/antigravity`** (or **`/ag`**) to:
 
 - See logged-in accounts and the current selection.
-- Check Antigravity and Gemini CLI quotas and reset times.
+- Check Antigravity quotas and reset times.
 - Add, select, enable, disable, re-authenticate, or delete an account.
 - Refresh the model list.
 

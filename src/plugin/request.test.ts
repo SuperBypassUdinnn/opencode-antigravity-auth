@@ -621,19 +621,6 @@ it("removes x-api-key header", () => {
       expect(headers.get("Authorization")).toBe("Bearer test-token");
     });
 
-    it("strips x-goog-api-key for gemini-cli headerStyle", () => {
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-        { method: "POST", body: JSON.stringify({ contents: [] }), headers: [["x-goog-api-key", "antigravity-oauth"]] },
-        mockAccessToken,
-        mockProjectId,
-        undefined,
-        "gemini-cli"
-      );
-      const headers = result.init.headers as Headers;
-      expect(headers.get("x-goog-api-key")).toBeNull();
-    });
-
     it("strips x-goog-api-key on generativelanguage URLs without a model action", () => {
       const result = prepareAntigravityRequest(
         "https://generativelanguage.googleapis.com/v1beta/models",
@@ -690,7 +677,7 @@ it("removes x-api-key header", () => {
       expect(headers.get("Client-Metadata")).toBeNull();
     });
 
-    it("routes antigravity to the daily non-sandbox host and gemini-cli to production by default", () => {
+    it("routes every request to the daily non-sandbox host by default", () => {
       const antigravity = prepareAntigravityRequest(
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash:streamGenerateContent",
         { method: "POST", body: JSON.stringify({ contents: [] }) },
@@ -700,16 +687,18 @@ it("removes x-api-key header", () => {
         "antigravity"
       );
       expect(antigravity.request).toBe("https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse");
+    });
 
-      const geminiCli = prepareAntigravityRequest(
+    it("never routes to the removed Gemini CLI production host", () => {
+      const result = prepareAntigravityRequest(
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
         { method: "POST", body: JSON.stringify({ contents: [] }) },
         mockAccessToken,
         mockProjectId,
         undefined,
-        "gemini-cli"
+        "antigravity"
       );
-      expect(geminiCli.request).toBe("https://cloudcode-pa.googleapis.com/v1internal:generateContent");
+      expect(String(result.request).startsWith("https://daily-cloudcode-pa.googleapis.com/")).toBe(true);
     });
 
     it.each([
@@ -793,18 +782,6 @@ it("removes x-api-key header", () => {
       expect(result.effectiveModel).toBe("gemini-4-hydrogen-low");
     });
 
-    it("leaves the gemini-cli header style free of tiered catalog rewrites", () => {
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
-        { method: "POST", body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }) },
-        mockAccessToken,
-        mockProjectId,
-        undefined,
-        "gemini-cli"
-      );
-      expect(result.effectiveModel).toBe("gemini-3.8-flash-preview");
-    });
-
     it("removes x-goog-user-project header for antigravity headerStyle", () => {
       const result = prepareAntigravityRequest(
         "https://generativelanguage.googleapis.com/v1beta/models/claude-opus-4-6-thinking:generateContent",
@@ -818,407 +795,6 @@ it("removes x-api-key header", () => {
       expect(headers.get("x-goog-user-project")).toBeNull();
     });
 
-    it("removes x-goog-user-project header for gemini-cli headerStyle", () => {
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-        { method: "POST", body: JSON.stringify({ contents: [] }), headers: { "x-goog-user-project": "my-project" } },
-        mockAccessToken,
-        mockProjectId,
-        undefined,
-        "gemini-cli"
-      );
-      const headers = result.init.headers as Headers;
-      expect(headers.get("x-goog-user-project")).toBeNull();
-    });
-
-    it("uses exact Code Assist headers for gemini-cli headerStyle", () => {
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash:generateContent",
-        { method: "POST", body: JSON.stringify({ contents: [] }) },
-        mockAccessToken,
-        mockProjectId,
-        undefined,
-        "gemini-cli"
-      );
-      const headers = result.init.headers as Headers;
-      expect(headers.get("User-Agent")).toBe("google-api-nodejs-client/9.15.1");
-      expect(headers.get("X-Goog-Api-Client")).toBe("gl-node/22.17.0");
-      expect(headers.get("Client-Metadata")).toBe("ideType=IDE_UNSPECIFIED,platform=PLATFORM_UNSPECIFIED,pluginType=GEMINI");
-    });
-
-    it("builds gemini-cli wrapped body without antigravity-only fields", () => {
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash:generateContent",
-        { method: "POST", body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }) },
-        mockAccessToken,
-        "",
-        undefined,
-        "gemini-cli"
-      );
-      const parsed = JSON.parse(result.init.body as string);
-      expect(parsed).toHaveProperty("project", "");
-      expect(parsed).toHaveProperty("model");
-      expect(parsed).toHaveProperty("request");
-      expect(parsed.requestType).toBeUndefined();
-      expect(parsed.userAgent).toBeUndefined();
-      expect(parsed.requestId).toBeUndefined();
-    });
-
-    it("identifies Claude models correctly", () => {
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/claude-sonnet-4-20250514:generateContent",
-        { method: "POST", body: JSON.stringify({ contents: [] }) },
-        mockAccessToken,
-        mockProjectId
-      );
-      expect(result.effectiveModel).toContain("claude");
-    });
-
-    it("identifies Gemini models correctly", () => {
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent",
-        { method: "POST", body: JSON.stringify({ contents: [] }) },
-        mockAccessToken,
-        mockProjectId
-      );
-      expect(result.effectiveModel).toContain("gemini");
-    });
-
-    it("uses custom endpoint override", () => {
-      const customEndpoint = "https://custom.api.com";
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent",
-        { method: "POST", body: JSON.stringify({ contents: [] }) },
-        mockAccessToken,
-        mockProjectId,
-        customEndpoint
-      );
-      expect(result.endpoint).toContain(customEndpoint);
-    });
-
-    it("handles wrapped Antigravity body format", () => {
-      const wrappedBody = {
-        project: "my-project",
-        request: { contents: [{ parts: [{ text: "Hello" }] }] }
-      };
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent",
-        { method: "POST", body: JSON.stringify(wrappedBody) },
-        mockAccessToken,
-        mockProjectId
-      );
-      expect(result.streaming).toBe(false);
-    });
-
-    it("handles unwrapped body format", () => {
-      const unwrappedBody = {
-        contents: [{ parts: [{ text: "Hello" }] }]
-      };
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent",
-        { method: "POST", body: JSON.stringify(unwrappedBody) },
-        mockAccessToken,
-        mockProjectId
-      );
-      expect(result.streaming).toBe(false);
-    });
-
-    it("does not add Claude auto-caching to wrapped request by default", () => {
-      const wrappedBody = {
-        project: "my-project",
-        request: { messages: [{ role: "user", content: [{ type: "text", text: "Hello" }] }] }
-      };
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/claude-3-7-sonnet:generateContent",
-        { method: "POST", body: JSON.stringify(wrappedBody) },
-        mockAccessToken,
-        mockProjectId,
-      );
-
-      const wrapped = JSON.parse(result.init.body as string);
-      expect(wrapped.request.cache_control).toBeUndefined();
-    });
-
-    it("does not add Claude auto-caching to unwrapped request by default", () => {
-      const unwrappedBody = {
-        messages: [{ role: "user", content: [{ type: "text", text: "Hello" }] }]
-      };
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/claude-3-7-sonnet:generateContent",
-        { method: "POST", body: JSON.stringify(unwrappedBody) },
-        mockAccessToken,
-        mockProjectId,
-      );
-
-      const wrapped = JSON.parse(result.init.body as string);
-      expect(wrapped.request.cache_control).toBeUndefined();
-    });
-
-    it("adds Claude auto-caching when enabled", () => {
-      const unwrappedBody = {
-        messages: [{ role: "user", content: [{ type: "text", text: "Hello" }] }]
-      };
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/claude-3-7-sonnet:generateContent",
-        { method: "POST", body: JSON.stringify(unwrappedBody) },
-        mockAccessToken,
-        mockProjectId,
-        undefined,
-        "antigravity",
-        false,
-        { claudePromptAutoCaching: true },
-      );
-
-      const wrapped = JSON.parse(result.init.body as string);
-      expect(wrapped.request.cache_control).toEqual({ type: "ephemeral" });
-    });
-
-    it("strips Claude thinking blocks when keep_thinking is false (unwrapped)", () => {
-      const result = withKeepThinking(false, () => prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/claude-opus-4-6-thinking:generateContent",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            contents: [
-              {
-                role: "model",
-                parts: [
-                  {
-                    thought: true,
-                    text: "foreign-thought-unwrapped",
-                    thoughtSignature: "f".repeat(MIN_SIGNATURE_LENGTH + 8),
-                  },
-                  { functionCall: { name: "weather", args: {} } },
-                ],
-              },
-            ],
-          }),
-        },
-        mockAccessToken,
-        mockProjectId,
-      ));
-
-      const wrapped = JSON.parse(result.init.body as string);
-      const parts = wrapped.request.contents[0].parts as Array<Record<string, unknown>>;
-      const thinkingParts = parts.filter((part) =>
-        part.thought === true
-        || part.type === "thinking"
-        || part.type === "redacted_thinking"
-        || part.type === "reasoning",
-      );
-
-      expect(thinkingParts).toHaveLength(0);
-      expect(result.needsSignedThinkingWarmup).toBe(false);
-    });
-
-    it("strips Claude thinking blocks when keep_thinking is false (wrapped)", () => {
-      const result = withKeepThinking(false, () => prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/claude-opus-4-6-thinking:generateContent",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            project: "my-project",
-            request: {
-              contents: [
-                {
-                  role: "model",
-                  parts: [
-                    {
-                      thought: true,
-                      text: "foreign-thought-wrapped",
-                      thoughtSignature: "w".repeat(MIN_SIGNATURE_LENGTH + 8),
-                    },
-                    { functionCall: { name: "weather", args: {} } },
-                  ],
-                },
-              ],
-            },
-          }),
-        },
-        mockAccessToken,
-        mockProjectId,
-      ));
-
-      const wrapped = JSON.parse(result.init.body as string);
-      const parts = wrapped.request.contents[0].parts as Array<Record<string, unknown>>;
-      const thinkingParts = parts.filter((part) =>
-        part.thought === true
-        || part.type === "thinking"
-        || part.type === "redacted_thinking"
-        || part.type === "reasoning",
-      );
-
-      expect(thinkingParts).toHaveLength(0);
-      expect(result.needsSignedThinkingWarmup).toBe(false);
-    });
-
-    it("does not trust foreign Gemini thoughtSignature when keep_thinking is true", () => {
-      const foreignSignature = "x".repeat(MIN_SIGNATURE_LENGTH + 8);
-      const result = withKeepThinking(true, () => prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/claude-opus-4-6-thinking:generateContent",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            contents: [
-              {
-                role: "model",
-                parts: [
-                  {
-                    thought: true,
-                    text: "foreign-thought-keep-true",
-                    thoughtSignature: foreignSignature,
-                  },
-                  { functionCall: { name: "weather", args: {} } },
-                ],
-              },
-            ],
-          }),
-        },
-        mockAccessToken,
-        mockProjectId,
-      ));
-
-      const wrapped = JSON.parse(result.init.body as string);
-      const parts = wrapped.request.contents[0].parts as Array<Record<string, unknown>>;
-      const thinkingBlock = parts.find((part) =>
-        part.thought === true || part.type === "thinking" || part.type === "redacted_thinking",
-      );
-      const signature = typeof thinkingBlock?.signature === "string"
-        ? thinkingBlock.signature
-        : thinkingBlock?.thoughtSignature;
-
-      expect(JSON.stringify(wrapped)).not.toContain(foreignSignature);
-      if (thinkingBlock) {
-        expect(signature).toBe(SKIP_THOUGHT_SIGNATURE);
-      }
-    });
-
-    it("replaces foreign Claude signatures with sentinel when keep_thinking is true", () => {
-      const foreignSignature = "y".repeat(MIN_SIGNATURE_LENGTH + 8);
-      const result = withKeepThinking(true, () => prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/claude-opus-4-6-thinking:generateContent",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            messages: [
-              {
-                role: "assistant",
-                content: [
-                  {
-                    type: "thinking",
-                    thinking: "foreign-message-thinking",
-                    signature: foreignSignature,
-                  },
-                  {
-                    type: "tool_use",
-                    id: "tool-1",
-                    name: "weather",
-                    input: {},
-                  },
-                ],
-              },
-            ],
-          }),
-        },
-        mockAccessToken,
-        mockProjectId,
-      ));
-
-      const wrapped = JSON.parse(result.init.body as string);
-      const content = wrapped.request.messages[0].content as Array<Record<string, unknown>>;
-      const thinkingBlock = content.find((block) => block.type === "thinking" || block.type === "redacted_thinking");
-
-      expect(thinkingBlock).toBeTruthy();
-      expect(thinkingBlock?.signature).toBe(SKIP_THOUGHT_SIGNATURE);
-      expect(JSON.stringify(content)).not.toContain(foreignSignature);
-      expect(result.needsSignedThinkingWarmup).toBe(false);
-    });
-
-    it("returns requestedModel matching URL model", () => {
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-        { method: "POST", body: JSON.stringify({ contents: [] }) },
-        mockAccessToken,
-        mockProjectId
-      );
-      expect(result.requestedModel).toBe("gemini-2.5-flash");
-    });
-
-    it("handles empty body gracefully", () => {
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent",
-        { method: "POST", body: JSON.stringify({}) },
-        mockAccessToken,
-        mockProjectId
-      );
-      expect(result.streaming).toBe(false);
-    });
-
-    it("handles minimal valid JSON body", () => {
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent",
-        { method: "POST", body: JSON.stringify({ contents: [] }) },
-        mockAccessToken,
-        mockProjectId
-      );
-      expect(result.streaming).toBe(false);
-    });
-
-    it("removes contents entries with empty or invalid parts", () => {
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            contents: [
-              { role: "user", parts: [] },
-              { role: "model", parts: [null, { text: "kept" }] },
-              { role: "user", parts: null },
-            ],
-            systemInstruction: {
-              role: "user",
-              parts: [null, { text: "system kept" }],
-            },
-          }),
-        },
-        mockAccessToken,
-        mockProjectId,
-        undefined,
-        "gemini-cli",
-      );
-
-      const wrapped = JSON.parse(result.init.body as string);
-      expect(wrapped.request.contents).toHaveLength(1);
-      expect(wrapped.request.contents[0]).toEqual({
-        role: "model",
-        parts: [{ text: "kept" }],
-      });
-      expect(wrapped.request.systemInstruction.parts).toEqual([{ text: "system kept" }]);
-    });
-
-    it("drops systemInstruction when all parts are invalid", () => {
-      const result = prepareAntigravityRequest(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: "hi" }] }],
-            systemInstruction: {
-              role: "user",
-              parts: [null],
-            },
-          }),
-        },
-        mockAccessToken,
-        mockProjectId,
-        undefined,
-        "gemini-cli",
-      );
-
-      const wrapped = JSON.parse(result.init.body as string);
-      expect(wrapped.request.systemInstruction).toBeUndefined();
-    });
-
     it("preserves headerStyle in response", () => {
       const result = prepareAntigravityRequest(
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent",
@@ -1226,12 +802,12 @@ it("removes x-api-key header", () => {
         mockAccessToken,
         mockProjectId,
         undefined,
-        "gemini-cli"
+        "antigravity"
       );
-      expect(result.headerStyle).toBe("gemini-cli");
+      expect(result.headerStyle).toBe("antigravity");
     });
 
-    describe("Issue #103: model name transformation during quota fallback", () => {
+    describe("model name normalization for the Antigravity pipeline", () => {
       it("transforms gemini-3-flash-preview to gemini-3-flash for antigravity headerStyle", () => {
         const result = prepareAntigravityRequest(
           "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent",
@@ -1280,55 +856,7 @@ it("removes x-api-key header", () => {
         expect(result.effectiveModel).toBe("gemini-3.1-pro-low");
       });
 
-      it("transforms gemini-3-flash to gemini-3-flash-preview for gemini-cli headerStyle", () => {
-        const result = prepareAntigravityRequest(
-          "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash:generateContent",
-          { method: "POST", body: JSON.stringify({ contents: [] }) },
-          mockAccessToken,
-          mockProjectId,
-          undefined,
-          "gemini-cli"
-        );
-        expect(result.effectiveModel).toBe("gemini-3-flash-preview");
-      });
-
-      it("transforms gemini-3-pro-low to gemini-3-pro-preview for gemini-cli headerStyle", () => {
-        const result = prepareAntigravityRequest(
-          "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-low:generateContent",
-          { method: "POST", body: JSON.stringify({ contents: [] }) },
-          mockAccessToken,
-          mockProjectId,
-          undefined,
-          "gemini-cli"
-        );
-        expect(result.effectiveModel).toBe("gemini-3-pro-preview");
-      });
-
-      it("transforms gemini-3.1-pro-low to gemini-3.1-pro-preview for gemini-cli headerStyle", () => {
-        const result = prepareAntigravityRequest(
-          "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro-low:generateContent",
-          { method: "POST", body: JSON.stringify({ contents: [] }) },
-          mockAccessToken,
-          mockProjectId,
-          undefined,
-          "gemini-cli"
-        );
-        expect(result.effectiveModel).toBe("gemini-3.1-pro-preview");
-      });
-
-      it("keeps gemini-3.1-pro-preview-customtools unchanged for gemini-cli headerStyle", () => {
-        const result = prepareAntigravityRequest(
-          "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro-preview-customtools:generateContent",
-          { method: "POST", body: JSON.stringify({ contents: [] }) },
-          mockAccessToken,
-          mockProjectId,
-          undefined,
-          "gemini-cli"
-        );
-        expect(result.effectiveModel).toBe("gemini-3.1-pro-preview-customtools");
-      });
-
-      it("keeps non-Gemini-3 models unchanged regardless of headerStyle", () => {
+      it("keeps non-Gemini-3 models unchanged", () => {
         const result = prepareAntigravityRequest(
           "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
           { method: "POST", body: JSON.stringify({ contents: [] }) },

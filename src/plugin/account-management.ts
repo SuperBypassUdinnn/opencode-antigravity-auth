@@ -76,7 +76,7 @@ export async function registerAccountManagement(
         const storage = await readAccounts()
         const accounts = (storage?.accounts ?? []).filter(account => !id || accountID(account) === id)
         if (!accounts.length) return { report: "No saved accounts. Add a Google account first.", accounts: [] }
-        const results = await checkAccountsQuota(accounts, client, "google", { includeDisabled: !!id, includeGeminiCliQuota: true, onAccountUpdated: saveAccountCredentials })
+        const results = await checkAccountsQuota(accounts, client, "google", { includeDisabled: !!id, onAccountUpdated: saveAccountCredentials })
         const lines: string[] = []
         const reports: Array<{ id: string; email: string; disabled: boolean; report: string }> = []
         for (const result of results) {
@@ -117,11 +117,6 @@ export async function registerAccountManagement(
             }
           }
           if (result.quota?.error) lines.push(`  Antigravity: ${result.quota.error}`)
-          const models = [...(result.geminiCliQuota?.models ?? [])].sort((a, b) => a.modelId.localeCompare(b.modelId))
-          for (const quota of models) {
-            lines.push(`  Gemini CLI ${quota.modelId}: ${Math.round(quota.remainingFraction * 100)}% remaining${quota.resetTime ? `; resets ${formatResetStamp(quota.resetTime)}` : ""}`)
-          }
-          if (result.geminiCliQuota?.error) lines.push(`  Gemini CLI: ${result.geminiCliQuota.error}`)
           lines.push("")
           finish()
         }
