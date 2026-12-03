@@ -192,9 +192,15 @@ export async function registerAccountManagement(
           if (account.enabled === false) continue
           const hadMarkers = Object.keys(account.rateLimitResetTimes ?? {}).length > 0
             || account.coolingDownUntil !== undefined
+            || account.licenseBlockedUntil !== undefined
           account.rateLimitResetTimes = {}
           delete account.coolingDownUntil
           delete account.cooldownReason
+          // Release license/eligibility benches too: the user clears limits
+          // after fixing the underlying cause (e.g. completing age
+          // verification), so the bench must not outlive the fix.
+          delete account.licenseBlockedUntil
+          delete account.licenseBlockReason
           // Health penalties live in a process-wide tracker, so a disk clear
           // alone would leave the hybrid gate excluding the account.
           getHealthTracker().reset(index)
@@ -205,8 +211,8 @@ export async function registerAccountManagement(
       await beforeWrite()
       return {
         message: cleared > 0
-          ? `Cleared rate-limit markers on ${cleared} account(s)`
-          : "No rate-limit markers found to clear",
+          ? `Cleared rate-limit and license-bench markers on ${cleared} account(s)`
+          : "No rate-limit or license-bench markers found to clear",
         cleared,
       }
     },

@@ -2148,6 +2148,88 @@ describe("streaming empty response retry", () => {
   })
 })
 
+describe("code assist eligibility bench", () => {
+  it("benches a 403-eligibility account with CODE_ASSIST_ELIGIBILITY and rotates on", async () => {
+    state.storage!.accounts.push({ ...pool().accounts[0]!, email: "healthy@example.test", refreshToken: "healthy" })
+    let streamCalls = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) return Response.json({ access_token: "fresh", expires_in: 3600 })
+      if (url.includes("GenerateContent")) {
+        streamCalls += 1
+        if (streamCalls === 1) {
+          return Response.json(
+            {
+              error: {
+                code: 403,
+                message:
+                  "Your current account is not eligible for Gemini Code Assist for individuals. " +
+                  "To use Gemini Code Assist for individuals you must be 18 years old or older.",
+                status: "PERMISSION_DENIED",
+              },
+            },
+            { status: 403 },
+          )
+        }
+        return new Response(
+          `data: ${JSON.stringify({ response: { candidates: [{ index: 0, content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }] } })}\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      }
+      return Response.json({ models: {} })
+    })
+    const adapter = await host({ connection: false })
+    const { sdk } = await adapter.sdk()
+    await expect(stream(sdk)).resolves.toContainEqual(expect.objectContaining({ type: "text-delta" }))
+    expect(streamCalls).toBe(2)
+    await vi.waitFor(() => {
+      const benched = state.storage!.accounts.filter(account => account.licenseBlockedUntil)
+      expect(benched).toHaveLength(1)
+      expect(benched[0]!.email).toBe("first@example.test")
+      expect(benched[0]!.licenseBlockReason).toBe("CODE_ASSIST_ELIGIBILITY")
+    })
+  })
+
+  it("names the remediation when every account is benched for eligibility", async () => {
+    state.storage!.accounts.push({ ...pool().accounts[0]!, email: "second@example.test", refreshToken: "second" })
+    let streamCalls = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) return Response.json({ access_token: "fresh", expires_in: 3600 })
+      if (url.includes("GenerateContent")) {
+        streamCalls += 1
+        return Response.json(
+          {
+            error: {
+              code: 403,
+              message:
+                "Your current account is not eligible for Gemini Code Assist for individuals. " +
+                "To use Gemini Code Assist for individuals you must be 18 years old or older.",
+              status: "PERMISSION_DENIED",
+            },
+          },
+          { status: 403 },
+        )
+      }
+      return Response.json({ models: {} })
+    })
+    const adapter = await host({ connection: false })
+    const { sdk } = await adapter.sdk()
+    await expect(stream(sdk)).rejects.toThrow(/accounts\.google\.com[\s\S]*clear limits|all 2 enabled account\(s\)/i)
+    expect(streamCalls).toBe(2)
+    await vi.waitFor(
+      () => {
+        const benched = state.storage!.accounts.filter(account => account.licenseBlockedUntil)
+        expect(benched).toHaveLength(2)
+        for (const account of benched) {
+          expect(account.licenseBlockReason).toBe("CODE_ASSIST_ELIGIBILITY")
+        }
+      },
+      { timeout: 5000, interval: 100 },
+    )
+  })
+})
+
 describe("cloudcode-pa quota polling closure", () => {
   it("never queries cloudcode-pa retrieveUserQuota during discovery", async () => {
     const network = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {

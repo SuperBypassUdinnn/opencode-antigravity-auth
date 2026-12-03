@@ -44,7 +44,7 @@ import { fetchWithStallGuard, isStalledError, stallBodyIdleMs } from "./plugin/s
 import { AntigravityTokenRefreshError, refreshAccessToken } from "./plugin/token";
 import { startOAuthListener, type OAuthListener } from "./plugin/server";
 import { clearAccounts, loadAccounts, saveAccountCredentials, saveAccounts, saveAccountsReplace, updateAccountCredentials, updateAccounts, type AccountStorageV4 } from "./plugin/storage";
-import { AccountManager, type ModelFamily, type RateLimitReason, parseForbiddenQuotaReason, parseRateLimitReason, isBareCapacityExhausted, calculateBackoffMs, computeSoftQuotaCacheTtlMs } from "./plugin/accounts";
+import { AccountManager, type ModelFamily, type RateLimitReason, parseForbiddenQuotaReason, parseRateLimitReason, isBareCapacityExhausted, isCodeAssistEligibilityRejection, calculateBackoffMs, computeSoftQuotaCacheTtlMs } from "./plugin/accounts";
 import { formatWaitTime } from "./plugin/logging-utils";
 import { formatQuotaResetSuffix, formatResetStamp } from "./plugin/reset-time";
 import { createAutoUpdateCheckerHook } from "./hooks/auto-update-checker";
@@ -2023,6 +2023,22 @@ export const createAntigravityPlugin = (providerId: string) => async (
             );
 
             if (!account) {
+              // A pool whose every enabled account carries a deterministic
+              // 403 bench (product license or Code Assist eligibility) cannot
+              // recover by waiting: fail with the remediation instead of a
+              // generic "rate-limited for 12h" message.
+              const benchSummary = accountManager.licenseBenchSummary(family, eligible);
+              if (benchSummary.allBenched) {
+                checkAborted();
+                const needsVerification = benchSummary.reasons.includes("CODE_ASSIST_ELIGIBILITY");
+                const remediation = needsVerification
+                  ? " Complete the age/eligibility verification at accounts.google.com for the listed account(s), re-login the account, then clear limits to release the bench."
+                  : "";
+                throw new Error(
+                  `Google rejected this request with 403 PERMISSION_DENIED: all ${benchSummary.enabledCount} enabled account(s) ` +
+                  `carry a license/eligibility bench (${benchSummary.reasons.join(", ")}), so no eligible account remains.${remediation}`
+                );
+              }
               if (accountManager.areAllAccountsOverSoftQuota(family, config.soft_quota_threshold_percent, softQuotaCacheTtlMs, model, eligible, config.weekly_soft_quota_threshold_percent)) {
                 const threshold = config.soft_quota_threshold_percent;
                 const weeklyThreshold = config.weekly_soft_quota_threshold_percent;
@@ -2765,33 +2781,43 @@ export const createAntigravityPlugin = (providerId: string) => async (
                     break;
                   }
 
-                  // A deterministic product-license rejection benches the
-                  // account for the family instead of counting toward the
-                  // give-up caps: the caps exist for rejections whose cause
-                  // rotation might dodge, while this one cannot succeed on
-                  // this account no matter how often it is retried.
-                  if (bodyInfo.reason === "SUBSCRIPTION_REQUIRED") {
-                    const benchMs = accountManager.markLicenseBlocked(account, family, LICENSE_BENCH_MS);
+                  // A deterministic product-license or Code Assist eligibility
+                  // rejection benches the account for the family instead of
+                  // counting toward the give-up caps: the caps exist for
+                  // rejections whose cause rotation might dodge, while these
+                  // cannot succeed on this account no matter how often they
+                  // are retried.
+                  const eligibilityRejection = isCodeAssistEligibilityRejection(403, bodyInfo);
+                  if (bodyInfo.reason === "SUBSCRIPTION_REQUIRED" || eligibilityRejection) {
+                    const benchReason = eligibilityRejection ? "CODE_ASSIST_ELIGIBILITY" : "SUBSCRIPTION_REQUIRED";
+                    const benchMs = accountManager.markLicenseBlocked(account, family, LICENSE_BENCH_MS, benchReason);
                     const label = account.email || `Account ${account.index + 1}`;
+                    const benchCause = eligibilityRejection
+                      ? "not eligible for Gemini Code Assist (verify age at accounts.google.com)"
+                      : "product license missing (SUBSCRIPTION_REQUIRED)";
                     if (accountManager.shouldShowAccountToast(account.index, 60000)) {
                       await showToast(
-                        `${label}: product license missing (SUBSCRIPTION_REQUIRED); benched ${Math.round(benchMs / 3_600_000)}h.`,
+                        `${label}: ${benchCause}; benched ${Math.round(benchMs / 3_600_000)}h.`,
                         "warning",
                       );
                       accountManager.markToastShown(account.index);
                     }
                     pushDebug(
-                      `license-bench: idx=${account.index} family=${family} benchMs=${benchMs} detail=${bodyInfo.message ?? extracted.message ?? "unknown"}`,
+                      `license-bench: idx=${account.index} family=${family} benchMs=${benchMs} reason=${benchReason} detail=${bodyInfo.message ?? extracted.message ?? "unknown"}`,
                     );
                     licenseBenchedAccounts.add(account.index);
                     if (licenseBenchedAccounts.size >= MAX_LICENSE_BENCH_ACCOUNTS) {
-                      // Most of the pool lacks the license: rotating further
-                      // only repeats the same deterministic rejection.
+                      // Most of the pool lacks the license/eligibility:
+                      // rotating further only repeats the same deterministic
+                      // rejection.
                       checkAborted();
                       pushDebug(
                         `license-bench: giving up (${licenseBenchedAccounts.size} distinct accounts; detail: ${bodyInfo.message ?? extracted.message ?? "unknown"})`,
                       );
-                      const licenseMessage = `Google rejected this request with 403 PERMISSION_DENIED: ${bodyInfo.message ?? extracted.message ?? "product license missing"} ${licenseBenchedAccounts.size} account(s) lack the product license and were benched for ${Math.round(LICENSE_BENCH_MS / 3_600_000)}h, so no eligible account remains.`;
+                      const remediation = eligibilityRejection
+                        ? " Complete the age/eligibility verification for the listed accounts at accounts.google.com, re-login the account, then clear limits to release the bench."
+                        : "";
+                      const licenseMessage = `Google rejected this request with 403 PERMISSION_DENIED: ${bodyInfo.message ?? extracted.message ?? "product license missing"} ${licenseBenchedAccounts.size} account(s) were benched for ${Math.round(LICENSE_BENCH_MS / 3_600_000)}h, so no eligible account remains.${remediation}`;
                       // All Antigravity models (including Claude) are bound to @ai-sdk/google,
                       // so synthetic responses must use the Gemini SSE chunk format.
                       return createSyntheticGeminiErrorResponse(licenseMessage, prepared.requestedModel);
