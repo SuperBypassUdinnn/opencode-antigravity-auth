@@ -163,6 +163,11 @@
       "type": "boolean",
       "description": "Spend one request on a free account whose weekly quota window has not started yet, so its weekly countdown begins, then fall back to normal ranking. Each free account is warmed once per process."
     },
+    "free_tier_first": {
+      "default": true,
+      "type": "boolean",
+      "description": "For free-tier model requests (the hydrogen family), drain the pool's free accounts first on every rotation round; a pro account is only selected when no free account passes the standard availability filters (rate limits, soft quota, cooldown, license bench)."
+    },
     "switch_on_first_rate_limit": {
       "default": true,
       "type": "boolean"

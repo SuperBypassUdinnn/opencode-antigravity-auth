@@ -62,6 +62,7 @@ Settings for managing multiple Google accounts.
 | `account_selection_strategy` | `"hybrid"` | How to select accounts |
 | `switch_on_first_rate_limit` | `true` | Switch account immediately on first 429 |
 | `pid_offset_enabled` | `false` | Distribute sessions across accounts (for parallel agents) |
+| `free_tier_first` | `true` | For free-tier model requests (the hydrogen family), drain the pool's free accounts first on every rotation round; a pro account is only selected when no free account passes the standard availability filters (rate limits, soft quota, cooldown, license bench). Set to `false` to restore tier-agnostic selection |
 The legacy `quota_fallback` and `cli_first` options were removed along with the Gemini CLI quota pool (the production cloudcode-pa endpoint). An exhausted Antigravity pool always surfaces a quota-exhausted error with its reset time.
 
 ### Strategy Guide

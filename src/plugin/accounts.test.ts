@@ -686,6 +686,84 @@ describe("AccountManager", () => {
   });
 
   describe("account selection strategies", () => {
+    describe("free_tier_first selection", () => {
+      const freeQuota = {
+        gemini: {
+          remainingFraction: 0.5,
+          modelCount: 1,
+          models: { "gemini-4-hydrogen-high": { remainingFraction: 0.5 } },
+        },
+      };
+      const proQuota = {
+        gemini: {
+          remainingFraction: 0.9,
+          modelCount: 1,
+          models: { "claude-sonnet-5-5-low": { remainingFraction: 0.9 } },
+        },
+      };
+
+      function buildPool(): AccountManager {
+        const stored: AccountStorageV4 = {
+          version: 4,
+          accounts: [
+            { refreshToken: "free1", projectId: "p1", addedAt: 1, lastUsed: 0, email: "free1@example.test", cachedQuota: freeQuota, cachedQuotaUpdatedAt: Date.now() },
+            { refreshToken: "free2", projectId: "p2", addedAt: 2, lastUsed: 0, email: "free2@example.test", cachedQuota: freeQuota, cachedQuotaUpdatedAt: Date.now() },
+            { refreshToken: "pro1", projectId: "p3", addedAt: 3, lastUsed: 0, email: "pro@example.test", cachedQuota: proQuota, cachedQuotaUpdatedAt: Date.now() },
+          ],
+          activeIndex: 0,
+        };
+        return new AccountManager(undefined, stored);
+      }
+
+      it("drains free accounts for a free-tier model before touching the pro account", () => {
+        const manager = buildPool();
+        const model = "antigravity-gemini-4-hydrogen";
+
+        const first = manager.getCurrentOrNextForFamily("gemini", model, "sticky", "antigravity", false, 100, 10 * 60_000, () => true, 100, true, true);
+        expect(first?.email).toMatch(/^free/);
+
+        // Repeated rounds keep selecting free accounts (LRU across the free pool).
+        const second = manager.getCurrentOrNextForFamily("gemini", model, "sticky", "antigravity", false, 100, 10 * 60_000, () => true, 100, true, true);
+        expect(second?.email).toMatch(/^free/);
+        expect(second?.index).not.toBe(first?.index);
+      });
+
+      it("falls through to the pro account once every free account is unavailable", () => {
+        const manager = buildPool();
+        const model = "antigravity-gemini-4-hydrogen";
+        for (const account of manager.getAccounts()) {
+          if (account.email?.startsWith("free")) {
+            manager.markRateLimited(account, 3_600_000, "gemini", "antigravity", model);
+          }
+        }
+
+        const selected = manager.getCurrentOrNextForFamily("gemini", model, "sticky", "antigravity", false, 100, 10 * 60_000, () => true, 100, true, true);
+        expect(selected?.email).toBe("pro@example.test");
+      });
+
+      it("keeps normal selection when free_tier_first is disabled", () => {
+        const manager = buildPool();
+        const model = "antigravity-gemini-4-hydrogen";
+
+        const selected = manager.getCurrentOrNextForFamily("gemini", model, "sticky", "antigravity", false, 100, 10 * 60_000, () => true, 100, true, false);
+        // Without the preference the sticky cursor picks the pool head, which is the first account regardless of tier.
+        expect(selected).not.toBeNull();
+      });
+
+      it("does not alter selection for non-free-tier models", () => {
+        const model = "antigravity-claude-sonnet-5-5";
+        const withPreference = buildPool();
+        const withoutPreference = buildPool();
+
+        const selected = withPreference.getCurrentOrNextForFamily("claude", model, "sticky", "antigravity", false, 100, 10 * 60_000, () => true, 100, true, true);
+        const baseline = withoutPreference.getCurrentOrNextForFamily("claude", model, "sticky", "antigravity", false, 100, 10 * 60_000, () => true, 100, true, false);
+
+        // free_tier_first only affects free-tier model requests; for other
+        // models the selection matches the preference-less baseline exactly.
+        expect(selected?.email).toBe(baseline?.email);
+      });
+    });
+
     describe("sticky strategy (default)", () => {
       it("returns same account on consecutive calls", () => {
         const stored: AccountStorageV4 = {

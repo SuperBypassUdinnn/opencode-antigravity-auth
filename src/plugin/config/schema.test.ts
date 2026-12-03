@@ -64,6 +64,28 @@ describe("free_account_first config", () => {
   });
 });
 
+describe("free_tier_first config", () => {
+  it("defaults free_tier_first to true so free-tier requests drain free accounts first", () => {
+    expect(DEFAULT_CONFIG).toHaveProperty("free_tier_first", true);
+  });
+
+  it("documents free_tier_first in the JSON schema", () => {
+    const schemaPath = new URL("../../../assets/antigravity.schema.json", import.meta.url);
+    const schema = JSON.parse(readFileSync(schemaPath, "utf8")) as {
+      properties?: Record<string, { type?: string; default?: unknown; description?: string }>;
+    };
+
+    const freeTierFirst = schema.properties?.free_tier_first;
+    expect(freeTierFirst).toBeDefined();
+    expect(freeTierFirst).toMatchObject({
+      type: "boolean",
+      default: true,
+    });
+    expect(typeof freeTierFirst?.description).toBe("string");
+    expect(freeTierFirst?.description?.length ?? 0).toBeGreaterThan(0);
+  });
+});
+
 describe("weekly_soft_quota_threshold_percent config", () => {
   it("defaults weekly_soft_quota_threshold_percent to 99 (1% remaining)", () => {
     expect(DEFAULT_CONFIG).toHaveProperty("weekly_soft_quota_threshold_percent", 99);

@@ -2062,6 +2062,9 @@ describe("free account first", () => {
   }
 
   it("spends the first request on a free account and then ranks normally", async () => {
+    // free_tier_first would drain the free pool on every round for this
+    // free-tier model; disable it to exercise the legacy warm-up in isolation.
+    state.configOverrides = { free_tier_first: false }
     const network = mockNetwork()
     const ids = proAndFree()
     const adapter = await host({ connection: false, catalog: { "gemini-4-hydrogen-high": {} }, catalogAccounts: { "antigravity-gemini-4-hydrogen-high": ids } })
@@ -2076,10 +2079,24 @@ describe("free account first", () => {
     expect(tokenBodies(network).at(-1)).toContain("refresh_token=refresh")
   })
 
+  it("drains free accounts on every round for free-tier models when free_tier_first is enabled", async () => {
+    const network = mockNetwork()
+    const ids = proAndFree()
+    const adapter = await host({ connection: false, catalog: { "gemini-4-hydrogen-high": {} }, catalogAccounts: { "antigravity-gemini-4-hydrogen-high": ids } })
+    const { sdk } = await adapter.sdk("antigravity-gemini-4-hydrogen-high")
+
+    // Default config (free_tier_first: true): both requests stay on free
+    // accounts while any free account is still available.
+    await stream(sdk, "antigravity-gemini-4-hydrogen-high")
+    expect(tokenBodies(network)[0]).toContain("refresh_token=free")
+    await stream(sdk, "antigravity-gemini-4-hydrogen-high")
+    expect(tokenBodies(network).at(-1)).toContain("refresh_token=free")
+  })
+
   it("leaves selection untouched when free_account_first is disabled", async () => {
     const network = mockNetwork()
     const ids = proAndFree()
-    state.configOverrides = { free_account_first: false }
+    state.configOverrides = { free_account_first: false, free_tier_first: false }
     const adapter = await host({ connection: false, catalog: { "gemini-4-hydrogen-high": {} }, catalogAccounts: { "antigravity-gemini-4-hydrogen-high": ids } })
     const { sdk } = await adapter.sdk("antigravity-gemini-4-hydrogen-high")
 
