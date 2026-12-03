@@ -2020,6 +2020,9 @@ export const createAntigravityPlugin = (providerId: string) => async (
               // retry round must rank normally instead of draining every free
               // account before reaching the pool's healthy accounts.
               config.free_account_first && accountRound === 1,
+              // free_tier_first drains the pool's free accounts on every round
+              // for free-tier model requests before any pro account is used.
+              config.free_tier_first,
             );
 
             if (!account) {

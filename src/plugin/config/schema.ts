@@ -307,6 +307,16 @@ export const AntigravityConfigSchema = z.object({
    * @default true
    */
   free_account_first: z.boolean().default(true),
+
+  /**
+   * Prefer free accounts for free-tier model requests (the hydrogen family):
+   * on every rotation round the pool's free accounts are drained first, and a
+   * pro account is only selected when no free account passes the standard
+   * availability filters (rate limits, soft quota, cooldown, license bench).
+   *
+   * @default true
+   */
+  free_tier_first: z.boolean().default(true),
    
    /**
       * Switch to another account immediately on first rate limit (after 1s delay).
@@ -480,6 +490,7 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   account_selection_strategy: 'hybrid',
   pid_offset_enabled: false,
   free_account_first: true,
+  free_tier_first: true,
   switch_on_first_rate_limit: true,
   scheduling_mode: 'cache_first',
   max_cache_first_wait_seconds: 60,

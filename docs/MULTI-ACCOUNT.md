@@ -19,6 +19,7 @@ opencode auth login  # Run again to add more accounts
 
 ## Load Balancing Behavior
 
+- **Free-tier first for free models** — Free-tier model requests (the hydrogen family) drain the pool's free accounts first; pro accounts are only used when no free account is available (`free_tier_first`, default `true`)
 - **Sticky account selection** — Sticks to the same account until rate-limited (preserves Anthropic's prompt cache)
 - **Per-model-family limits** — Rate limits tracked separately for Claude and Gemini models
 - **Single Gemini pool** — All Gemini requests use the Antigravity quota pool; the legacy Gemini CLI fallback pool was removed

@@ -5,7 +5,7 @@ import type { AccountSelectionStrategy } from "./config/schema";
 import { getHealthTracker, getTokenTracker, selectHybridAccount, type AccountWithMetrics } from "./rotation";
 import { generateFingerprint, updateFingerprintVersion, type Fingerprint, type FingerprintVersion, MAX_FINGERPRINT_HISTORY } from "./fingerprint";
 import { isProQuotaGroup, type QuotaGroup, type QuotaGroupSummary, type QuotaModelSummary } from "./quota";
-import { resolveQuotaGroupForModel } from "./config/models";
+import { isFreeTierModelId, resolveQuotaGroupForModel } from "./config/models";
 import { debugLogToFile } from "./debug";
 import { formatAccountLabel, formatWaitTime } from "./logging-utils";
 import { formatResetStamp } from "./reset-time";
@@ -917,8 +917,37 @@ export class AccountManager {
     return candidates[0] ?? null;
   }
 
+  /**
+   * Pick a free account for a free-tier model request (`free_tier_first`):
+   * the pool's free accounts are drained before any pro account is touched.
+   * Availability mirrors the per-round selection filters; LRU ordering spreads
+   * the drain across the free pool instead of pinning one account.
+   */
+  private pickFreeTierAccount(
+    family: ModelFamily,
+    model: string,
+    headerStyle: HeaderStyle,
+    softQuotaThresholdPercent: number,
+    softQuotaCacheTtlMs: number,
+    eligible: (account: ManagedAccount) => boolean,
+    weeklySoftQuotaThresholdPercent: number,
+  ): ManagedAccount | null {
+    const candidates = this.accounts.filter((account) => {
+      if (account.enabled === false || !eligible(account)) return false;
+      if (!isKnownFreeAccount(account)) return false;
+      clearExpiredRateLimits(account);
+      if (isRateLimitedForHeaderStyle(account, family, headerStyle, model)) return false;
+      if (this.isAccountCoolingDown(account) || isLicenseBlocked(account, family)) return false;
+      if (isOverSoftQuotaThreshold(account, family, softQuotaThresholdPercent, softQuotaCacheTtlMs, model, weeklySoftQuotaThresholdPercent)) return false;
+      return true;
+    });
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => a.lastUsed - b.lastUsed || a.index - b.index);
+    return candidates[0] ?? null;
+  }
+
   getCurrentOrNextForFamily(
-    family: ModelFamily, 
+    family: ModelFamily,
     model?: string | null,
     strategy: AccountSelectionStrategy = 'sticky',
     headerStyle: HeaderStyle = 'antigravity',
@@ -928,6 +957,7 @@ export class AccountManager {
     eligible: (account: ManagedAccount) => boolean = () => true,
     weeklySoftQuotaThresholdPercent: number = 100,
     freeAccountFirst: boolean = true,
+    freeTierFirst: boolean = false,
   ): ManagedAccount | null {
     const quotaKey = getQuotaKey(family, headerStyle, model);
     const modelKey = model?.trim();
@@ -937,6 +967,32 @@ export class AccountManager {
         this.currentAccountIndexByModel.set(modelKey, selected.index);
       }
     };
+
+    // free_tier_first: for free-tier model requests, drain the pool's free
+    // accounts (standard availability filters, LRU) before any pro account is
+    // considered. The warm-up below is subsumed by this path.
+    if (freeTierFirst && modelKey && isFreeTierModelId(modelKey)) {
+      const freeTierAccount = this.pickFreeTierAccount(
+        family,
+        modelKey,
+        headerStyle,
+        softQuotaThresholdPercent,
+        softQuotaCacheTtlMs,
+        eligible,
+        weeklySoftQuotaThresholdPercent,
+      );
+      if (freeTierAccount) {
+        // Bump lastUsed so the LRU ordering actually rotates across the free
+        // pool instead of pinning the first candidate.
+        freeTierAccount.lastUsed = nowMs();
+        this.markTouchedForQuota(freeTierAccount, quotaKey);
+        setSelection(freeTierAccount);
+        debugLogToFile(
+          `[SelectionGate] free-tier-first idx=${freeTierAccount.index} family=${family} model=${modelKey}`,
+        );
+        return freeTierAccount;
+      }
+    }
 
     if (freeAccountFirst) {
       const warmup = this.selectFreeAccountForWarmup(
